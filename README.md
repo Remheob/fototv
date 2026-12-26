@@ -27,4 +27,6 @@ FotoTV steht unter der [GPL-3.0](LICENSE). Enthalten sind:
 - [FFmpeg](https://ffmpeg.org) und [libplist](https://github.com/libimobiledevice/libplist), LGPL-2.1+
 - [OpenSSL](https://www.openssl.org), [Oboe](https://github.com/google/oboe) und [ZXing](https://github.com/zxing/zxing), Apache 2.0
 
+Kommt vom iPhone kein Bild an, zeigt der Fernseher den Ablauf. Während der Übertragung blendet ihn die Taste „hoch“ ein. Alles steht unter `http://<TV-Adresse>:8080/protokoll`.
+
 FotoTV gehört nicht zu Apple. AirPlay und iPhone sind Marken von Apple Inc.

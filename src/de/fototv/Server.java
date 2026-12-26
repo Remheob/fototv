@@ -140,6 +140,7 @@ final class Server {
 
         if (first[0].equals("GET")) {
             if (path.equals("/")) reply(out, 200, "text/html; charset=utf-8", page);
+            else if (path.equals("/protokoll")) reply(out, 200, "text/plain; charset=utf-8", Trace.full().getBytes("UTF-8"));
             else if (path.equals("/status")) reply(out, 200, "application/json", status().getBytes("UTF-8"));
             else reply(out, 404, "text/plain", new byte[0]);
             return;

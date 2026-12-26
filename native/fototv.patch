@@ -1,8 +1,8 @@
 diff --git a/app/src/main/cpp/CMakeLists.txt b/app/src/main/cpp/CMakeLists.txt
-index 4787360..d892e39 100644
+index 4787360..92f1b0d 100644
 --- a/app/src/main/cpp/CMakeLists.txt
 +++ b/app/src/main/cpp/CMakeLists.txt
-@@ -143,12 +143,15 @@ target_compile_definitions(airplay_native PRIVATE
+@@ -143,12 +143,18 @@ target_compile_definitions(airplay_native PRIVATE
      TARGET_RT_LITTLE_ENDIAN=1
  )
  
@@ -11,6 +11,9 @@ index 4787360..d892e39 100644
 +# FotoTV: OpenSSL statisch einbinden, damit keine zweite Bibliothek in die APK muss
 +target_include_directories(airplay_native PRIVATE $<TARGET_PROPERTY:crypto,INTERFACE_INCLUDE_DIRECTORIES>)
 +add_dependencies(airplay_native crypto)
++if(TARGET openssl)
++    add_dependencies(airplay_native openssl)
++endif()
  
  target_link_libraries(airplay_native
      llhttp

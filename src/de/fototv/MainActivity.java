@@ -89,6 +89,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     private SurfaceView mirror;
     private TextView mirrorHint;
     boolean mirroring;
+    private TextView trace;
+    private boolean traceWanted;
 
     LinearLayout panel;
     private View panelReturn;
@@ -109,6 +111,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         front.addView(home = buildHome());
         front.addView(browser = new Browser(this, this));
         front.addView(panel = buildPanel(), new FrameLayout.LayoutParams(Ui.dp(this, 440), -1, Gravity.END));
+        trace = Ui.text(this, "", 14, Color.WHITE);
+        trace.setBackgroundColor(0xCC000000);
+        trace.setPadding(Ui.dp(this, 24), Ui.dp(this, 16), Ui.dp(this, 24), Ui.dp(this, 16));
+        trace.setVisibility(View.GONE);
+        root.addView(trace, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(root);
         show.setVisibility(View.GONE);
         browser.setVisibility(View.GONE);
@@ -120,11 +127,12 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         }
         refresh.run();
         airplay = airplay();
+        watch.run();
     }
 
     int port() { return Server.PORT; }
 
-    AirPlay airplay() { return new AirPlay(this, surfaceW, surfaceH, this); }
+    AirPlay airplay() { return new AirPlay(this, this); }
 
     List<Usb.Volume> volumes() { return Usb.find(this); }
 
@@ -373,6 +381,17 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         return v;
     }
 
+    /** Zeigt den Ablauf an, wenn das iPhone verbunden ist, aber kein Bild kommt. */
+    private final Runnable watch = new Runnable() {
+        @Override public void run() {
+            boolean stuck = airplay.stuck();
+            if (stuck || traceWanted) trace.setText((stuck ? "iPhone verbunden, aber noch kein Bild. Bitte diese Anzeige fotografieren.\n\n" : "")
+                    + Trace.last(14) + (server == null ? "" : "\nAlles: http://" + ip() + ":" + server.port() + "/protokoll"));
+            trace.setVisibility(stuck || traceWanted ? View.VISIBLE : View.GONE);
+            ui.postDelayed(this, 700);
+        }
+    };
+
     @Override
     public void onReady(boolean ok) {
         mirrorHint.setText(ok ? "Oder ohne Hochladen: am iPhone im Kontrollzentrum „Bildschirmsynchronisierung“ antippen und "
@@ -383,6 +402,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     public void onMirror(boolean on) {
         if (mirroring == on) return;
         mirroring = on;
+        traceWanted = false;
         if (on) {
             if (showing) closeShow();
             if (panel.getVisibility() == View.VISIBLE) closePanel();
@@ -821,7 +841,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
-        if (mirroring) return super.onKeyDown(code, e);
+        if (mirroring) {
+            if (code != KeyEvent.KEYCODE_DPAD_UP) return super.onKeyDown(code, e);
+            traceWanted = !traceWanted;
+            return true;
+        }
         if (panel.getVisibility() != View.VISIBLE) {
             if (code == KeyEvent.KEYCODE_MENU || (showing && code == KeyEvent.KEYCODE_DPAD_UP)) {
                 openPanel();
