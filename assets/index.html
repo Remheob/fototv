@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="de"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Fotos auf den Fernseher</title>
+<style>
+:root{color-scheme:light dark;--bg:#f3f4f6;--card:#fff;--fg:#14181f;--mut:#5a6472;--acc:#0b63ce;--line:#d5dae1;--bad:#b3261e}
+@media(prefers-color-scheme:dark){:root{--bg:#14181f;--card:#1f252e;--fg:#f2f4f7;--mut:#a9b2bf;--acc:#5aa2ff;--line:#38414d;--bad:#ff8a80}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:17px/1.4 -apple-system,system-ui,sans-serif}
+main{max-width:560px;margin:auto;padding:20px 16px 48px}
+h1{font-size:26px;margin:8px 0 16px}h2{font-size:19px;margin:28px 0 10px}
+section{background:var(--card);border-radius:14px;padding:16px}
+label.f{display:block;font-size:15px;color:var(--mut);margin-bottom:6px}
+input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg)}
+button,.pick{font:inherit;min-height:44px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);padding:8px 14px}
+.pick{display:block;text-align:center;background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;padding:14px;margin-top:14px}
+@media(prefers-color-scheme:dark){.pick{color:#0b1420}}
+.pick:focus-within{outline:3px solid var(--fg)}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.pick.off{opacity:.5}
+progress{width:100%;height:10px;margin-top:14px;accent-color:var(--acc)}
+#msg{margin:10px 0 0;color:var(--mut)}#msg.bad{color:var(--bad)}
+.row{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
+.row:first-child{border-top:0}.row span{flex:1;min-width:0;overflow-wrap:anywhere}
+.del{color:var(--bad)}
+#remote{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}#remote button{flex:1}
+small{color:var(--mut);font-size:15px}
+[hidden]{display:none!important}
+</style></head><body><main>
+<h1>Fotos auf den Fernseher</h1>
+<section>
+<label class="f" for="album">Name des Albums auf dem Fernseher</label>
+<input type="text" id="album" maxlength="60" placeholder="Fotos" autocomplete="off">
+<label class="pick" id="pick">Fotos auswählen<input type="file" id="files" accept="image/*" multiple></label>
+<progress id="bar" max="1" value="0" hidden></progress>
+<p id="msg" role="status">Lass das iPhone während der Übertragung entsperrt.</p>
+<button id="retry" hidden>Rest noch einmal senden</button>
+<div id="remote" hidden>
+<button data-do="prev">Zurück</button><button data-do="pause">Pause / Weiter</button><button data-do="next">Vor</button><button data-do="home">Beenden</button>
+</div>
+</section>
+<h2>Auf dem Fernseher</h2>
+<section><div id="list"></div><small id="free"></small></section>
+</main><script>
+const $=id=>document.getElementById(id);let busy=false,rest=[],restAlbum="";
+$("album").value=localStorage.album||"";
+const say=(t,bad)=>{$("msg").textContent=t;$("msg").className=bad?"bad":""};
+function send(file,album,done){return new Promise((ok,no)=>{
+  const x=new XMLHttpRequest();
+  x.open("POST","/upload?album="+encodeURIComponent(album)+"&name="+encodeURIComponent(file.name));
+  x.upload.onprogress=e=>done(e.loaded);
+  x.onload=()=>x.status==200?ok():no(new Error(x.responseText||"Fehler "+x.status));
+  x.onerror=()=>no(new Error("Der Fernseher antwortet nicht"));
+  x.send(file)})}
+async function run(files,album){
+  if(busy||!files.length)return;busy=true;$("files").disabled=true;$("pick").classList.add("off");$("retry").hidden=true;$("bar").hidden=false;
+  const total=files.reduce((s,f)=>s+f.size,0)||1;let sent=0,i=0,err=null;
+  for(;i<files.length&&!err;i++){
+    say(`Foto ${i+1} von ${files.length} wird übertragen …`);
+    for(let t=0;t<3;t++){
+      try{await send(files[i],album,n=>$("bar").value=(sent+n)/total);err=null;break}
+      catch(e){err=e;await new Promise(r=>setTimeout(r,1500))}
+    }
+    if(err)break;sent+=files[i].size;
+  }
+  busy=false;$("files").disabled=false;$("pick").classList.remove("off");$("files").value="";
+  if(err){rest=files.slice(i);restAlbum=album;$("retry").hidden=false;say(`${i} von ${files.length} übertragen. ${err.message}.`,true)}
+  else{rest=[];$("bar").hidden=true;say(files.length==1?"1 Foto übertragen.":`${files.length} Fotos übertragen.`)}
+  load();
+}
+$("files").onchange=e=>{const a=$("album").value.trim()||"Fotos";localStorage.album=$("album").value.trim();run([...e.target.files],a)};
+$("retry").onclick=()=>run(rest,restAlbum);
+const post=u=>fetch(u,{method:"POST"}).catch(()=>say("Der Fernseher antwortet nicht.",true)).then(()=>setTimeout(load,300));
+document.querySelectorAll("[data-do]").forEach(b=>b.onclick=()=>post("/tv?do="+b.dataset.do));
+async function load(){
+  let s;try{s=await(await fetch("/status")).json()}catch(e){return}
+  $("remote").hidden=!s.showing;
+  $("free").textContent=`Noch ${(s.free/1e9).toLocaleString("de",{maximumFractionDigits:1})} GB frei`;
+  const l=$("list");l.textContent="";
+  if(!s.albums.length){l.textContent="Noch keine Fotos."}
+  for(const a of s.albums){
+    const r=document.createElement("div");r.className="row";
+    const n=document.createElement("span");n.textContent=`${a.name} (${a.count})`;
+    const p=document.createElement("button");p.textContent="Zeigen";p.onclick=()=>post("/tv?do=show&album="+encodeURIComponent(a.name));
+    const d=document.createElement("button");d.textContent="Löschen";d.className="del";
+    d.onclick=()=>{if(d.dataset.sure)post("/delete?album="+encodeURIComponent(a.name));else{d.dataset.sure=1;d.textContent="Wirklich?";setTimeout(()=>{delete d.dataset.sure;d.textContent="Löschen"},3000)}};
+    r.append(n,p,d);l.append(r)}
+}
+load();setInterval(()=>{if(!busy&&!document.hidden&&!document.querySelector("[data-sure]"))load()},5000);
+</script></body></html>

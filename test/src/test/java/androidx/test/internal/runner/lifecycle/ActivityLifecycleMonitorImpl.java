@@ -1,0 +1,3 @@
+package androidx.test.internal.runner.lifecycle;
+// Minimaler Ersatz, nur für den Test
+import androidx.test.runner.lifecycle.*;import android.app.Activity;public class ActivityLifecycleMonitorImpl implements ActivityLifecycleMonitor{final java.util.Map<Activity,Stage> m=new java.util.WeakHashMap<>();public void addLifecycleCallback(ActivityLifecycleCallback c){}public void removeLifecycleCallback(ActivityLifecycleCallback c){}public Stage getLifecycleStageOf(Activity a){return m.get(a);}public java.util.Collection<Activity> getActivitiesInStage(Stage s){return new java.util.ArrayList<>();}public void signalLifecycleChange(Stage s,Activity a){m.put(a,s);}}

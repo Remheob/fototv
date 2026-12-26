@@ -1,0 +1,271 @@
+package de.fototv;
+
+import android.content.Context;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.net.nsd.NsdManager;
+import android.net.nsd.NsdServiceInfo;
+import android.net.wifi.WifiManager;
+import android.os.Handler;
+import android.os.Looper;
+import android.util.Base64;
+import android.util.Log;
+import android.view.Surface;
+
+import java.io.File;
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+import io.github.jqssun.airplay.bridge.NativeBridge;
+
+/**
+ * Nimmt die Bildschirmsynchronisierung des iPhones an, solange FotoTV zu sehen ist.
+ * Protokoll: UxPlay und jqssun/android-airplay-server (GPL-3.0).
+ * Die öffentlichen on-Methoden ruft der native Teil aus eigenen Threads auf.
+ */
+public class AirPlay implements Video.Listener {
+    static final String NAME = "FotoTV";
+    private static final String TAG = "FotoTV";
+    private static final int PORT = 7000;
+
+    /** Läuft im UI-Thread. */
+    interface Listener {
+        void onMirror(boolean on);
+        void onMirrorSize(int w, int h);
+        void onReady(boolean ok);
+    }
+
+    private final Context context;
+    private final Listener listener;
+    private final SharedPreferences prefs;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private final ExecutorService worker = Executors.newSingleThreadExecutor();
+    private final Video video = new Video(this);
+    private final List<NsdManager.RegistrationListener> services = new ArrayList<NsdManager.RegistrationListener>();
+    private final int panelW, panelH;
+    private WifiManager.MulticastLock multicast;
+    private volatile long handle;
+    private volatile float volume;
+    private int connections;
+    private boolean mirroring;
+
+    AirPlay(Context c, int panelW, int panelH, Listener l) {
+        context = c.getApplicationContext();
+        this.panelW = panelW;
+        this.panelH = panelH;
+        listener = l;
+        prefs = c.getSharedPreferences("airplay", Context.MODE_PRIVATE);
+    }
+
+    void setSurface(final Surface s) { video.setSurface(s); }
+
+    void start() { run(new Runnable() { @Override public void run() { open(); } }); }
+
+    void stop() { run(new Runnable() { @Override public void run() { close(); } }); }
+
+    /** Trennt das iPhone und wartet auf die nächste Verbindung. */
+    void restart() {
+        run(new Runnable() { @Override public void run() { close(); open(); } });
+    }
+
+    void destroy() {
+        stop();
+        worker.shutdown();
+    }
+
+    private void run(final Runnable r) {
+        worker.execute(new Runnable() {
+            @Override public void run() {
+                // UnsatisfiedLinkError: Prozessor ohne passende Bibliothek. Der Rest der App läuft weiter.
+                try { r.run(); } catch (Exception | LinkageError e) { Log.e(TAG, "AirPlay", e); ready(false); }
+            }
+        });
+    }
+
+    private void ready(final boolean ok) {
+        ui.post(new Runnable() { @Override public void run() { listener.onReady(ok); } });
+    }
+
+    private void open() {
+        if (handle != 0) return;
+        // Reißt der native Teil beim Start die ganze App mit, bleibt er ab dem dritten Mal aus. Ein Update versucht es neu.
+        String attempts = "attempts" + version();
+        int before = prefs.getInt(attempts, 0);
+        if (before >= 2) {
+            ready(false);
+            return;
+        }
+        prefs.edit().putInt(attempts, before + 1).commit();
+        begin();
+        prefs.edit().remove(attempts).commit();
+    }
+
+    private int version() {
+        try {
+            return context.getPackageManager().getPackageInfo(context.getPackageName(), 0).versionCode;
+        } catch (PackageManager.NameNotFoundException e) {
+            return 0;
+        }
+    }
+
+    private void begin() {
+        NativeBridge n = NativeBridge.INSTANCE;
+        AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+        n.nativeSetDefaultStreamValues(number(am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)),
+                number(am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)));
+        long h = n.nativeInit(this, address(), NAME, new File(context.getFilesDir(), "airplay.pem").getPath(), true, false);
+        if (h == 0) throw new IllegalStateException("AirPlay lässt sich nicht starten");
+        boolean hevc = Video.decoder(Video.HEVC) != null;
+        boolean uhd = panelW >= 3840 && prefs.getBoolean("uhd", true)
+                && Video.supports(Video.decoder(Video.HEVC), Video.HEVC, 3840, 2160, 30);
+        n.nativeServerAudioConfigure(h, 0, 95, 0, true, false, true, false, false);
+        n.nativeSetH265Enabled(h, hevc);
+        n.nativeSetCodecs(h, false, true);
+        n.nativeSetHlsEnabled(h, false);
+        n.nativeSetLang(h, "de");
+        n.nativeSetPlist(h, "maxFPS", uhd ? 30 : 60);
+        n.nativeSetPlist(h, "overscanned", 0);
+        n.nativeSetDisplaySize(h, uhd ? 3840 : 1920, uhd ? 2160 : 1080, uhd ? 30 : 60);
+        int port = n.nativeStart(h, PORT);
+        if (port < 0) {
+            n.nativeDestroy(h);
+            throw new IllegalStateException("Port " + PORT + " ist belegt");
+        }
+        handle = h;
+        WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
+        multicast = wifi.createMulticastLock("fototv");
+        multicast.setReferenceCounted(false);
+        multicast.acquire();
+        register(n.nativeGetRaopServiceName(h), "_raop._tcp", port, n.nativeGetRaopTxtRecords(h));
+        register(n.nativeGetServerName(h), "_airplay._tcp", port, n.nativeGetAirplayTxtRecords(h));
+        ready(true);
+    }
+
+    private void close() {
+        NsdManager nsd = (NsdManager) context.getSystemService(Context.NSD_SERVICE);
+        for (NsdManager.RegistrationListener l : services) {
+            try { nsd.unregisterService(l); } catch (IllegalArgumentException e) { Log.w(TAG, "Abmelden", e); }
+        }
+        services.clear();
+        if (multicast != null) multicast.release();
+        multicast = null;
+        long h = handle;
+        handle = 0;
+        if (h != 0) {
+            NativeBridge.INSTANCE.nativeStop(h);
+            NativeBridge.INSTANCE.nativeDestroy(h);
+        }
+        synchronized (this) { connections = 0; }
+        mirror(false);
+    }
+
+    private void register(String name, String type, int port, Map<String, String> txt) {
+        NsdServiceInfo i = new NsdServiceInfo();
+        i.setServiceName(name);
+        i.setServiceType(type);
+        i.setPort(port);
+        for (Map.Entry<String, String> e : txt.entrySet()) i.setAttribute(e.getKey(), e.getValue());
+        NsdManager.RegistrationListener l = new NsdManager.RegistrationListener() {
+            @Override public void onRegistrationFailed(NsdServiceInfo s, int code) {
+                Log.e(TAG, "Anmeldung im Netz: " + code);
+                ready(false);
+            }
+            @Override public void onUnregistrationFailed(NsdServiceInfo s, int code) { }
+            @Override public void onServiceRegistered(NsdServiceInfo s) { Log.i(TAG, "Im Netz als " + s.getServiceName()); }
+            @Override public void onServiceUnregistered(NsdServiceInfo s) { }
+        };
+        ((NsdManager) context.getSystemService(Context.NSD_SERVICE)).registerService(i, NsdManager.PROTOCOL_DNS_SD, l);
+        services.add(l);
+    }
+
+    private static int number(String s) {
+        try { return s == null ? 0 : Integer.parseInt(s); } catch (NumberFormatException e) { return 0; }
+    }
+
+    /** Feste Zufallsadresse. Bliebe sie nicht gleich, hielte das iPhone den Fernseher jedes Mal für ein neues Gerät. */
+    private byte[] address() {
+        String s = prefs.getString("address", null);
+        if (s != null) return Base64.decode(s, Base64.NO_WRAP);
+        byte[] b = new byte[6];
+        new SecureRandom().nextBytes(b);
+        b[0] = (byte) (b[0] & 0xFC | 0x02);
+        prefs.edit().putString("address", Base64.encodeToString(b, Base64.NO_WRAP)).apply();
+        return b;
+    }
+
+    private synchronized void mirror(final boolean on) {
+        if (!on) video.end();
+        if (mirroring == on) return;
+        mirroring = on;
+        ui.post(new Runnable() { @Override public void run() { listener.onMirror(on); } });
+    }
+
+    /** Ein Gerät, das 4K meldet und dann scheitert, bekommt ab jetzt Full HD. */
+    @Override public void onDecoderFailed() {
+        prefs.edit().putBoolean("uhd", false).apply();
+        restart();
+    }
+
+    // ---- Aufrufe aus dem nativen Teil ----
+
+    public void onVideoData(byte[] data, long ns, boolean h265) { video.frame(data, ns, h265); }
+
+    public void onVideoSize(float srcW, float srcH, float w, float h) {
+        final int x = Math.round(w), y = Math.round(h);
+        if (x <= 0 || y <= 0) return;
+        video.setSize(x, y);
+        mirror(true);
+        ui.post(new Runnable() { @Override public void run() { listener.onMirrorSize(x, y); } });
+    }
+
+    public void onMirrorRunning(boolean running) { if (!running) mirror(false); }
+
+    public void onConnectionInit() { synchronized (this) { connections++; } }
+
+    public void onConnectionDestroy() {
+        boolean last;
+        synchronized (this) {
+            connections = Math.max(0, connections - 1);
+            last = connections == 0;
+        }
+        if (!last) return;
+        mirror(false);
+        long h = handle;
+        if (h != 0) NativeBridge.INSTANCE.nativeServerAudioStop(h);
+    }
+
+    public void onAudioFormat(int ct, int spf, boolean usingScreen) {
+        long h = handle;
+        if (h == 0) return;
+        NativeBridge.INSTANCE.nativeServerAudioStart(h);
+        NativeBridge.INSTANCE.nativeServerAudioFormat(h, ct, spf);
+    }
+
+    /** -30 bis 0 dB, -144 ist stumm. */
+    public void onClientVolume(float db) {
+        volume = db;
+        long h = handle;
+        if (h != 0) NativeBridge.INSTANCE.nativeServerAudioSetClientGain(h, db <= -144 ? 0 : (float) Math.pow(10, Math.min(0, db) / 20));
+    }
+
+    public float onClientVolumeQuery() { return volume; }
+
+    public void onLog(String msg) { Log.i(TAG, msg); }
+    public void onAudioTeardown() { }
+    public void onConnectionReset(int reason) { Log.i(TAG, "AirPlay-Verbindung zurückgesetzt: " + reason); }
+    public void onDisplayPin(String pin) { }
+    public void onMetadata(byte[] data) { }
+    public void onCoverArt(byte[] data) { }
+    public void onProgress(long start, long now, long end) { }
+    public void onDacpId(String id, String remote) { }
+    public void onVideoPlay(String location, float start) { }
+    public void onVideoScrub(float position) { }
+    public void onVideoRate(float rate) { }
+    public void onVideoStop() { }
+    public void onVideoSessionPoll() { }
+}

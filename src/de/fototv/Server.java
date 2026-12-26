@@ -1,0 +1,213 @@
+package de.fototv;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URLDecoder;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+/** Kleiner HTTP-Server für das Heimnetz. */
+final class Server {
+    interface Listener {
+        void onPhoto(String album);
+        void onCommand(String command, String album);
+        String nowShowing();
+    }
+
+    static final int PORT = 8080;
+    private final Store store;
+    private final byte[] page;
+    private final Listener listener;
+    private final ServerSocket socket;
+    private final ExecutorService pool = Executors.newFixedThreadPool(8);
+
+    Server(Store store, byte[] page, int port, Listener listener) throws IOException {
+        this.store = store;
+        this.page = page;
+        this.listener = listener;
+        socket = new ServerSocket();
+        socket.setReuseAddress(true);
+        socket.bind(new InetSocketAddress(port));
+        Thread t = new Thread(new Runnable() {
+            @Override public void run() { accept(); }
+        }, "http");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    int port() { return socket.getLocalPort(); }
+
+    void close() {
+        try { socket.close(); } catch (IOException ignored) { }
+        pool.shutdownNow();
+    }
+
+    private void accept() {
+        while (!socket.isClosed()) {
+            try {
+                final Socket s = socket.accept();
+                pool.execute(new Runnable() {
+                    @Override public void run() { handle(s); }
+                });
+            } catch (IOException e) {
+                if (socket.isClosed()) return;
+            } catch (java.util.concurrent.RejectedExecutionException e) {
+                return;
+            }
+        }
+    }
+
+    /** Nur Geräte aus dem Heimnetz. */
+    static boolean local(InetAddress a) {
+        return a.isLoopbackAddress() || a.isSiteLocalAddress() || a.isLinkLocalAddress();
+    }
+
+    private void handle(Socket s) {
+        try {
+            if (!local(s.getInetAddress())) return;
+            s.setSoTimeout(30000);
+            InputStream in = new BufferedInputStream(s.getInputStream(), 65536);
+            OutputStream out = s.getOutputStream();
+            try {
+                request(in, out);
+            } catch (IOException e) {
+                reply(out, 500, "text/plain", String.valueOf(e.getMessage()).getBytes("UTF-8"));
+                drain(in);
+            }
+        } catch (Exception ignored) {
+            // Verbindung ist weg, der Browser versucht es erneut
+        } finally {
+            try { s.close(); } catch (IOException ignored) { }
+        }
+    }
+
+    /** Rest lesen, damit der Browser die Fehlermeldung noch bekommt. */
+    private static void drain(InputStream in) throws IOException {
+        byte[] buf = new byte[65536];
+        long max = 100L * 1024 * 1024;
+        int n;
+        while (max > 0 && in.available() > 0 && (n = in.read(buf)) > 0) max -= n;
+    }
+
+    private static String line(InputStream in) throws IOException {
+        ByteArrayOutputStream b = new ByteArrayOutputStream();
+        int c;
+        while ((c = in.read()) >= 0 && c != '\n') {
+            if (c != '\r') b.write(c);
+            if (b.size() > 16384) throw new IOException("Anfrage zu lang");
+        }
+        return b.toString("UTF-8");
+    }
+
+    private void request(InputStream in, OutputStream out) throws IOException {
+        String[] first = line(in).split(" ");
+        if (first.length < 2) return;
+        Map<String, String> head = new HashMap<String, String>();
+        String l;
+        while (!(l = line(in)).isEmpty()) {
+            int i = l.indexOf(':');
+            if (i > 0) head.put(l.substring(0, i).trim().toLowerCase(Locale.ROOT), l.substring(i + 1).trim());
+        }
+        String path = first[1];
+        Map<String, String> q = new HashMap<String, String>();
+        int mark = path.indexOf('?');
+        if (mark >= 0) {
+            for (String kv : path.substring(mark + 1).split("&")) {
+                int e = kv.indexOf('=');
+                if (e > 0) {
+                    try {
+                        q.put(kv.substring(0, e), URLDecoder.decode(kv.substring(e + 1), "UTF-8"));
+                    } catch (IllegalArgumentException bad) {
+                        reply(out, 400, "text/plain", "Ungültige Adresse".getBytes("UTF-8"));
+                        return;
+                    }
+                }
+            }
+            path = path.substring(0, mark);
+        }
+
+        if (first[0].equals("GET")) {
+            if (path.equals("/")) reply(out, 200, "text/html; charset=utf-8", page);
+            else if (path.equals("/status")) reply(out, 200, "application/json", status().getBytes("UTF-8"));
+            else reply(out, 404, "text/plain", new byte[0]);
+            return;
+        }
+        if (!first[0].equals("POST")) {
+            reply(out, 405, "text/plain", new byte[0]);
+            return;
+        }
+        // Fremde Webseiten dürfen den Fernseher nicht steuern
+        String origin = head.get("origin");
+        if (origin != null && !origin.equals("http://" + head.get("host"))) {
+            reply(out, 403, "text/plain", "Fremde Herkunft".getBytes("UTF-8"));
+            return;
+        }
+        String album = Store.clean(q.get("album"), "Fotos");
+        if (path.equals("/upload")) {
+            long length;
+            try {
+                length = Long.parseLong(head.get("content-length"));
+            } catch (NumberFormatException e) {
+                reply(out, 411, "text/plain", "Dateigröße fehlt".getBytes("UTF-8"));
+                return;
+            }
+            if (length <= 0) {
+                reply(out, 400, "text/plain", "Leere Datei".getBytes("UTF-8"));
+                return;
+            }
+            if ("100-continue".equalsIgnoreCase(head.get("expect"))) {
+                out.write("HTTP/1.1 100 Continue\r\n\r\n".getBytes("UTF-8"));
+                out.flush();
+            }
+            store.save(album, q.get("name"), in, length);
+            listener.onPhoto(album);
+            reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
+        } else if (path.equals("/delete")) {
+            store.delete(album);
+            listener.onCommand("deleted", album);
+            reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
+        } else if (path.equals("/tv")) {
+            listener.onCommand(String.valueOf(q.get("do")), album);
+            reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
+        } else {
+            reply(out, 404, "text/plain", new byte[0]);
+        }
+    }
+
+    private String status() {
+        StringBuilder b = new StringBuilder("{\"free\":").append(store.free()).append(",\"showing\":");
+        String now = listener.nowShowing();
+        b.append(now == null ? "null" : json(now)).append(",\"albums\":[");
+        List<File> albums = store.albums();
+        for (int i = 0; i < albums.size(); i++) {
+            String name = albums.get(i).getName();
+            if (i > 0) b.append(',');
+            b.append("{\"name\":").append(json(name)).append(",\"count\":").append(store.photos(name).size()).append('}');
+        }
+        return b.append("]}").toString();
+    }
+
+    private static String json(String s) {
+        return "\"" + s.replaceAll("\\p{Cntrl}", " ").replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
+    }
+
+    private static void reply(OutputStream out, int code, String type, byte[] body) throws IOException {
+        String h = "HTTP/1.1 " + code + (code == 200 ? " OK" : " Error") + "\r\nContent-Type: " + type
+                + "\r\nContent-Length: " + body.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+        out.write(h.getBytes("UTF-8"));
+        out.write(body);
+        out.flush();
+    }
+}
