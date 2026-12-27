@@ -13,10 +13,11 @@ import android.widget.TextView;
 
 /** Hilfe: links die Themen, rechts die Erklärung zum gewählten Thema. */
 final class Help extends LinearLayout {
-    static final int ABOUT = 0, LIVE = 1, SEND = 2, USB = 3, REMOTE = 4, TROUBLE = 5;
+    static final int ABOUT = 0, LIVE = 1, SEND = 2, USB = 3, REMOTE = 4, FRAME = 5, TROUBLE = 6;
 
     private static final String[] TITLES = {
-        "Was ist FotoTV?", "Live vom iPhone", "Fotos schicken", "USB-Stick", "Fernbedienung", "Wenn etwas hakt"};
+        "Was ist FotoTV?", "Live vom iPhone", "Fotos schicken", "USB-Stick", "Fernbedienung", "Bilderrahmen",
+        "Wenn etwas hakt"};
     private static final String[] TEXTS = {
         "FotoTV zeigt deine Fotos groß auf dem Fernseher.\n\n"
             + "Live vom iPhone: für spontanes Zeigen. Nichts wird gespeichert.\n\n"
@@ -38,13 +39,20 @@ final class Help extends LinearLayout {
         "1.  Den Stick in den Fernseher stecken.\n\n"
             + "2.  Auf der Startseite unter „Deine Fotos“ öffnen.\n\n"
             + "3.  Einen Ordner wählen, dann „Diashow starten“ oder ein einzelnes Foto öffnen.\n\n"
-            + "Am besten klappt es mit dem Format FAT32 oder exFAT.",
+            + "Videos laufen in der Diashow mit. Am besten klappt es mit dem Format FAT32 oder exFAT.",
         "Während der Diashow:\n\n"
             + "Links, rechts:  blättern\n\n"
             + "OK:  anhalten und weiter\n\n"
             + "Hoch:  Einstellungen\n\n"
-            + "Runter:  Foto löschen, nur in Alben auf dem Fernseher\n\n"
+            + "Runter:  Foto oder Video löschen, nur in Alben auf dem Fernseher\n\n"
             + "Zurück:  Diashow beenden",
+        "Ist FotoTV geöffnet und fünf Minuten passiert nichts, zeigt der Fernseher deine Fotos gemischt. "
+            + "Jede Taste beendet das. In den Einstellungen wählst du, welche Fotos erscheinen.\n\n"
+            + "Auch ohne FotoTV: Der Fernseher kann die Fotos als Bildschirmschoner zeigen.\n\n"
+            + "1.  Hier OK drücken. Die Einstellungen des Fernsehers öffnen sich.\n\n"
+            + "2.  Bildschirmschoner öffnen, er steht oft unter „Geräteeinstellungen“.\n\n"
+            + "3.  „FotoTV Bilderrahmen“ wählen und festlegen, wann er startet.\n\n"
+            + "Fehlt der Eintrag, lässt dein Fernseher keine fremden Bildschirmschoner zu.",
         "Der Fernseher fehlt in der Liste am iPhone: Beide Geräte müssen im selben WLAN sein, FotoTV muss geöffnet sein. "
             + "Ein Gast-WLAN trennt Geräte oft voneinander.\n\n"
             + "Verbunden, aber kein Bild: Verbindung am iPhone trennen und neu wählen. "
@@ -62,7 +70,7 @@ final class Help extends LinearLayout {
     /** Name dieses Fernsehers in der Liste am iPhone. */
     String tv = "";
 
-    Help(Context c, final Runnable close) {
+    Help(Context c, final Runnable close, final Runnable screensaver) {
         super(c);
         setBackgroundColor(Ui.BG);
         setPadding(Ui.dp(c, 48), Ui.dp(c, 32), Ui.dp(c, 48), Ui.dp(c, 27));
@@ -77,12 +85,15 @@ final class Help extends LinearLayout {
             b.setOnFocusChangeListener(new OnFocusChangeListener() {
                 @Override public void onFocusChange(View v, boolean on) { if (on) select(n); }
             });
-            left.addView(b, Ui.row(c));
+            if (n == FRAME) b.setOnClickListener(new OnClickListener() {
+                @Override public void onClick(View v) { screensaver.run(); }
+            });
+            left.addView(b, Ui.row(c, 6));
         }
         TextView done = Ui.button(c, "Zur Startseite");
         done.setOnClickListener(new OnClickListener() { @Override public void onClick(View v) { close.run(); } });
         LayoutParams dp = Ui.row(c);
-        dp.topMargin = Ui.dp(c, 14);
+        dp.topMargin = Ui.dp(c, 6);
         left.addView(done, dp);
         addView(left, new LayoutParams(Ui.dp(c, 240), -1));
 

@@ -19,6 +19,7 @@ import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.io.File;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -270,8 +271,9 @@ final class Home extends LinearLayout {
             t.setTag("usb:" + v.dir);
         }
         for (final File a : albums) {
-            int n = store.photos(a.getName()).size();
-            View t = tile(a.getName(), n == 1 ? "1 Foto" : n + " Fotos", a, 0, a.getPath() + n, Icon.SEND, new OnClickListener() {
+            List<File> all = store.photos(a.getName());
+            int n = all.size();
+            View t = tile(a.getName(), Photos.count(all), a, 0, a.getPath() + n, Icon.SEND, new OnClickListener() {
                 @Override public void onClick(View x) { listener.onAlbum(a.getName()); }
             });
             t.setTag(a.getName());
@@ -282,16 +284,12 @@ final class Home extends LinearLayout {
 
     /** Der Balken teilt den Platz, den FotoTV nutzen kann, in belegt und frei. */
     private void storage(List<File> albums) {
-        int count = 0;
-        long size = 0;
-        for (File a : albums) {
-            List<File> photos = store.photos(a.getName());
-            count += photos.size();
-            size += Store.size(photos);
-        }
+        List<File> all = new ArrayList<File>();
+        for (File a : albums) all.addAll(store.photos(a.getName()));
+        long size = Store.size(all);
         long left = store.free();
         boolean low = left < 300000000L;
-        used.setText(count == 0 ? "Speicher für Fotos" : (count == 1 ? "1 Foto" : count + " Fotos") + " gespeichert, " + Ui.bytes(size));
+        used.setText(all.isEmpty() ? "Speicher für Fotos" : Photos.count(all) + " gespeichert, " + Ui.bytes(size));
         free.setText(left == 0 ? "Speicher voll" : "Noch " + Ui.bytes(left) + " frei");
         free.setTextColor(low ? Ui.SUN : Color.WHITE);
         bar.setProgressTintList(ColorStateList.valueOf(low ? Ui.SUN : 0xFF5AA2FF));

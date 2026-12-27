@@ -5,6 +5,7 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
+import android.media.MediaMetadataRetriever;
 import android.os.Handler;
 import android.os.Looper;
 import android.text.TextUtils;
@@ -137,9 +138,9 @@ final class Browser extends LinearLayout {
         this.photos = photos;
         tiles.notifyDataSetChanged();
         String f = folders.size() == 1 ? "1 Ordner" : folders.size() + " Ordner";
-        String p = photos.size() == 1 ? "1 Foto" : photos.size() + " Fotos";
+        String p = Photos.count(photos);
         delete.setVisibility(stored() && !photos.isEmpty() ? VISIBLE : GONE);
-        if (stored() && !photos.isEmpty()) info.setText(p + ", " + Ui.bytes(Store.size(photos)) + ". Ein Foto löschen: OK gedrückt halten.");
+        if (stored() && !photos.isEmpty()) info.setText(p + ", " + Ui.bytes(Store.size(photos)) + ". Einzeln löschen: OK gedrückt halten.");
         else if (folders.isEmpty() && photos.isEmpty()) info.setText("Hier sind keine Fotos.");
         else if (folders.isEmpty()) info.setText(p);
         else info.setText(photos.isEmpty() ? f : f + ", " + p);
@@ -175,6 +176,19 @@ final class Browser extends LinearLayout {
 
     void destroy() { pool.shutdownNow(); }
 
+    /** Standbild kurz nach dem Anfang, das erste Bild ist oft schwarz oder verwackelt. */
+    private static Bitmap still(File f) {
+        MediaMetadataRetriever r = new MediaMetadataRetriever();
+        try {
+            r.setDataSource(f.getPath());
+            return r.getScaledFrameAtTime(1000000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 480, 480);
+        } catch (RuntimeException e) {
+            return null;
+        } finally {
+            Photos.close(r);
+        }
+    }
+
     private final class Tiles extends BaseAdapter {
         @Override public int getCount() { return folders.size() + photos.size(); }
         @Override public Object getItem(int i) {
@@ -202,8 +216,9 @@ final class Browser extends LinearLayout {
             File f = (File) getItem(i);
             boolean folder = i < folders.size();
             TextView n = (TextView) t.getChildAt(1);
-            n.setVisibility(folder ? VISIBLE : GONE);
-            n.setText(folder ? "Ordner: " + f.getName() : "");
+            boolean video = !folder && Photos.isVideo(f);
+            n.setVisibility(folder || video ? VISIBLE : GONE);
+            n.setText(folder ? "Ordner: " + f.getName() : video ? "Video" : "");
             t.setContentDescription(f.getName());
             load((ImageView) t.getChildAt(0), f, folder);
             return t;
@@ -238,6 +253,7 @@ final class Browser extends LinearLayout {
     }
 
     static Bitmap thumb(File f) {
+        if (Photos.isVideo(f)) return still(f);
         try {
             return ImageDecoder.decodeBitmap(ImageDecoder.createSource(f), new ImageDecoder.OnHeaderDecodedListener() {
                 @Override public void onHeaderDecoded(ImageDecoder d, ImageDecoder.ImageInfo info, ImageDecoder.Source s) {

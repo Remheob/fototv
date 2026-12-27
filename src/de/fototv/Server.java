@@ -169,14 +169,15 @@ final class Server {
         }
         String album = Store.clean(q.get("album"), "Fotos");
         if (path.equals("/upload")) {
-            long length;
+            long length = -1;
             try {
-                length = Long.parseLong(head.get("content-length"));
+                if (!"chunked".equalsIgnoreCase(head.get("transfer-encoding"))) length = Long.parseLong(head.get("content-length"));
+                else in = new Chunks(in);
             } catch (NumberFormatException e) {
                 reply(out, 411, "text/plain", "Dateigröße fehlt".getBytes("UTF-8"));
                 return;
             }
-            if (length <= 0) {
+            if (length < 0 ? !(in instanceof Chunks) : length == 0) {
                 reply(out, 400, "text/plain", "Leere Datei".getBytes("UTF-8"));
                 return;
             }
@@ -207,6 +208,42 @@ final class Server {
             reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
         } else {
             reply(out, 404, "text/plain", new byte[0]);
+        }
+    }
+
+    /** Inhalt in Stücken, deren Größe jeweils davor steht. So schicken Apps Dateien unbekannter Größe. */
+    static final class Chunks extends InputStream {
+        private final InputStream in;
+        private long left;
+        private boolean first = true, end;
+
+        Chunks(InputStream in) { this.in = in; }
+
+        @Override public int read() throws IOException {
+            byte[] b = new byte[1];
+            return read(b, 0, 1) < 0 ? -1 : b[0] & 0xFF;
+        }
+
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (left == 0 && !end) {
+                if (!first) line(in);
+                first = false;
+                try {
+                    left = Long.parseLong(line(in).split(";")[0].trim(), 16);
+                } catch (NumberFormatException e) {
+                    throw new IOException("Übertragung abgebrochen");
+                }
+                if (left < 0) throw new IOException("Übertragung abgebrochen");
+                if (left == 0) {
+                    end = true;
+                    while (!line(in).isEmpty()) { }
+                }
+            }
+            if (end) return -1;
+            int n = in.read(b, off, (int) Math.min(len, left));
+            if (n < 0) throw new IOException("Übertragung abgebrochen");
+            left -= n;
+            return n;
         }
     }
 
@@ -241,7 +278,8 @@ final class Server {
         StringBuilder b = new StringBuilder("[");
         for (File f : store.photos(album))
             b.append(b.length() > 1 ? "," : "").append("{\"file\":").append(json(f.getName()))
-                    .append(",\"name\":").append(json(Photos.name(f))).append(",\"size\":").append(f.length()).append('}');
+                    .append(",\"name\":").append(json(Photos.name(f))).append(",\"size\":").append(f.length())
+                    .append(Photos.isVideo(f) ? ",\"video\":true}" : "}");
         return b.append(']').toString();
     }
 
@@ -255,7 +293,8 @@ final class Server {
             List<File> photos = store.photos(name);
             if (i > 0) b.append(',');
             b.append("{\"name\":").append(json(name)).append(",\"count\":").append(photos.size())
-                    .append(",\"size\":").append(Store.size(photos)).append('}');
+                    .append(",\"size\":").append(Store.size(photos))
+                    .append(",\"text\":").append(json(Photos.count(photos))).append('}');
         }
         return b.append("]}").toString();
     }

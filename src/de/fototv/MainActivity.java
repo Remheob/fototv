@@ -2,11 +2,13 @@ package de.fototv;
 
 import android.Manifest;
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Color;
-import android.graphics.ImageDecoder;
+import android.media.AudioManager;
 import android.net.ConnectivityManager;
 import android.net.LinkAddress;
 import android.net.LinkProperties;
@@ -14,7 +16,6 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Size;
 import android.view.Display;
 import android.view.Gravity;
 import android.view.KeyEvent;
@@ -45,7 +46,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 public class MainActivity extends Activity implements Server.Listener, Browser.Listener, Home.Listener,
-        AirPlay.Listener {
+        AirPlay.Listener, Clip.Listener {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -68,7 +69,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     // Diashow
     private FrameLayout show;
     Slides slides;
-    private TextView overlay;
+    private TextView overlay, caption;
+    Clip clip;
+    /** Bilderrahmen: Die Diashow lief ohne Zutun an, jede Taste beendet sie. */
+    boolean frame;
+    private long touched = SystemClock.uptimeMillis();
     private int surfaceW, surfaceH;
     boolean showing;
     /** Name des gespeicherten Albums, null bei Fotos vom Stick. */
@@ -102,7 +107,9 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         chooseResolution();
-        store = new Store(new File(getFilesDir(), "alben"), new File(getCacheDir(), "vorschau"));
+        setVolumeControlStream(AudioManager.STREAM_MUSIC);
+        store = Store.of(this);
+        store.tidy();
         settings = new Settings(getSharedPreferences("diashow", MODE_PRIVATE));
         library = new Photos(new File(getCacheDir(), "daten.txt"));
         FrameLayout root = new FrameLayout(this);
@@ -112,7 +119,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         front.addView(show = buildShow());
         front.addView(home = new Home(this, store, this));
         front.addView(browser = new Browser(this, store, this));
-        front.addView(help = new Help(this, new Runnable() { @Override public void run() { closeHelp(); } }));
+        front.addView(help = new Help(this, new Runnable() {
+            @Override public void run() { closeHelp(); }
+        }, new Runnable() {
+            @Override public void run() { onScreensaver(); }
+        }));
         front.addView(panel = buildPanel(), new FrameLayout.LayoutParams(Ui.dp(this, 440), -1, Gravity.END));
         front.addView(ask = new Ask(this, new Runnable() { @Override public void run() { closeAsk(); } }));
         trace = Ui.text(this, "", 14, Color.WHITE);
@@ -159,6 +170,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         ui.removeCallbacksAndMessages(null);
         load++;
         browse++;
+        clip.stop();
         slides.clear();
         if (server != null) server.close();
         decoder.shutdownNow();
@@ -171,6 +183,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     @Override
     protected void onStop() {
         super.onStop();
+        stopped = true;
         airplay.stop();
         ui.removeCallbacks(advance);
     }
@@ -178,8 +191,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     @Override
     protected void onStart() {
         super.onStart();
+        stopped = false;
         airplay.start();
-        if (showing) schedule();
+        touched = SystemClock.uptimeMillis();
+        if (showing && clip.active()) load(0);
+        else if (showing) schedule();
     }
 
     // ---- 4K ----
@@ -187,24 +203,15 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     /** Oberfläche läuft auf vielen Fernsehern in 1080p, die Fotos sollen in Panelauflösung erscheinen. */
     private void chooseResolution() {
         Display display = getWindowManager().getDefaultDisplay();
-        Display.Mode now = display.getMode();
-        Display.Mode best = now;
-        for (Display.Mode m : display.getSupportedModes()) {
-            if (m.getPhysicalWidth() > best.getPhysicalWidth()
-                    && Math.abs(m.getRefreshRate() - now.getRefreshRate()) < 1) best = m;
-        }
-        surfaceW = best.getPhysicalWidth();
-        surfaceH = best.getPhysicalHeight();
-        if (best != now) {
+        Display.Mode best = Slides.best(display);
+        if (best != display.getMode()) {
             WindowManager.LayoutParams p = getWindow().getAttributes();
             p.preferredDisplayModeId = best.getModeId();
             getWindow().setAttributes(p);
         }
-        // Sony meldet 4K-Panels über dieses Merkmal, auch wenn der Modus 1080p nennt
-        if (surfaceW < 3840 && getPackageManager().hasSystemFeature("com.sony.dtv.hardware.panel.qfhd")) {
-            surfaceW = 3840;
-            surfaceH = 2160;
-        }
+        int[] size = Slides.panel(this, display);
+        surfaceW = size[0];
+        surfaceH = size[1];
     }
 
     // ---- Startseite ----
@@ -214,6 +221,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
             ui.removeCallbacks(this);
             if (volume != null && !attached(volume)) removed();
             if (home.getVisibility() == View.VISIBLE) updateHome();
+            if (SystemClock.uptimeMillis() - touched > FRAME_AFTER_MS) startFrame();
             ui.postDelayed(this, 3000);
         }
     };
@@ -480,16 +488,62 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override public void onSettings() { openPanel(); }
 
+    // ---- Bilderrahmen ----
+
+    /** So lange muss die Startseite unberührt sein. */
+    static final int FRAME_AFTER_MS = 5 * 60 * 1000;
+
+    private boolean stopped;
+
+    @Override public void onUserInteraction() { touched = SystemClock.uptimeMillis(); }
+
+    /** Der Bildschirmschoner des Fernsehers springt nicht an, solange FotoTV offen ist und auf das iPhone wartet. */
+    private void startFrame() {
+        if (home.getVisibility() != View.VISIBLE || mirroring || showing || panel.getVisibility() == View.VISIBLE
+                || ask.getVisibility() == View.VISIBLE || stopped || settings.get(Settings.FRAME) == Settings.FRAME_OFF) return;
+        touched = SystemClock.uptimeMillis();
+        loader.execute(new Runnable() {
+            @Override public void run() {
+                final List<File> found = Photos.frame(MainActivity.this, store, settings);
+                if (!found.isEmpty()) ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (home.getVisibility() != View.VISIBLE || mirroring || showing || stopped) return;
+                        begin(null, "Bilderrahmen");
+                        frame = true;
+                        started(found, null);
+                    }
+                });
+            }
+        });
+    }
+
+    private void onScreensaver() {
+        // Android TV nennt die Seite anders als Android am Handy, Sony baut sie teils ein drittes Mal um
+        Intent[] ways = {new Intent(android.provider.Settings.ACTION_DREAM_SETTINGS),
+            new Intent().setClassName("com.android.tv.settings", "com.android.tv.settings.device.display.daydream.DaydreamActivity"),
+            new Intent(android.provider.Settings.ACTION_SETTINGS)};
+        for (Intent i : ways) {
+            try {
+                startActivity(i);
+                return;
+            } catch (ActivityNotFoundException e) {
+                // nächster Weg
+            } catch (SecurityException e) {
+                // nicht für andere Apps freigegeben
+            }
+        }
+    }
+
     // ---- Einstellungen ----
 
     private LinearLayout buildPanel() {
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
         p.setBackgroundColor(0xF014181F);
-        p.setPadding(Ui.dp(this, 28), Ui.dp(this, 32), Ui.dp(this, 40), Ui.dp(this, 28));
+        p.setPadding(Ui.dp(this, 28), Ui.dp(this, 24), Ui.dp(this, 40), Ui.dp(this, 16));
         p.addView(Ui.title(this, "Einstellungen der Diashow", 24));
         TextView how = Ui.text(this, "Ändern mit OK oder links und rechts", 15, Ui.MUTED);
-        how.setPadding(0, 0, 0, Ui.dp(this, 14));
+        how.setPadding(0, 0, 0, Ui.dp(this, 10));
         p.addView(how);
         for (int i = 0; i < Settings.TITLES.length; i++) {
             final int what = i;
@@ -505,14 +559,20 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
                     return true;
                 }
             });
-            p.addView(b, Ui.row(this));
+            p.addView(slim(b), Ui.row(this, 5));
         }
         TextView close = Ui.button(this, "Fertig");
         close.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { onBackPressed(); }
         });
-        p.addView(close, Ui.row(this));
+        p.addView(slim(close), Ui.row(this, 5));
         return p;
+    }
+
+    /** Niedriger, damit alle Zeilen ohne Blättern Platz haben. */
+    private TextView slim(TextView b) {
+        b.setPadding(Ui.dp(this, 16), Ui.dp(this, 6), Ui.dp(this, 16), Ui.dp(this, 6));
+        return b;
     }
 
     private void labels() {
@@ -548,6 +608,12 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
             } else if (browser.dir != null && !showing) {
                 refreshFolder = true;
             }
+        } else if (what == Settings.CAPTION) {
+            if (showing) describe(shownFile);
+        } else if (what == Settings.SOUND) {
+            clip.setSound(settings.sound());
+        } else if (what == Settings.SIZE && showing && clip.active()) {
+            dropNext();
         } else if (what == Settings.SIZE && showing) {
             dropNext();
             load(0);
@@ -566,6 +632,10 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         slides = new Slides(this, surfaceW, surfaceH);
         slides.setZOrderMediaOverlay(true);
         f.addView(slides, new FrameLayout.LayoutParams(-1, -1));
+        clip = new Clip(this, this);
+        clip.setZOrderMediaOverlay(true);
+        f.addView(clip, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        f.addView(caption = Slides.caption(this), Slides.captionPlace(this));
         overlay = Ui.text(this, "", 18, Color.WHITE);
         overlay.setBackgroundColor(0xAA000000);
         overlay.setPadding(Ui.dp(this, 14), Ui.dp(this, 8), Ui.dp(this, 14), Ui.dp(this, 8));
@@ -580,8 +650,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         ui.removeCallbacks(advance);
         request++;
         load++;
+        clip.stop();
         slides.clear();
         dropNext();
+        frame = false;
+        Slides.write(caption, "");
         this.album = album;
         this.title = title;
         photos = new ArrayList<File>();
@@ -686,6 +759,9 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         if (panel.getVisibility() == View.VISIBLE) closePanel();
         if (volume == null || browser.dir == null) goHome();
         else openFolder(browser.dir, last);
+        clip.stop();
+        frame = false;
+        touched = SystemClock.uptimeMillis();
         visible(false);
         slides.clear();
         dropNext();
@@ -697,7 +773,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         @Override public void run() {
             if (!playing) return;
             boolean last = index == photos.size() - 1;
-            if (photos.size() > 1 && (!last || settings.repeat())) step(1, false);
+            if (photos.size() > 1 && (!last || settings.repeat() || frame)) step(1, false);
+            else if (clip.active()) { if (settings.repeat()) clip.restart(); }
             else schedule();
         }
     };
@@ -710,7 +787,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     private void schedule() {
         ui.removeCallbacks(advance);
-        if (playing && showing) ui.postDelayed(advance, settings.slideMs());
+        if (clip.active()) clip.setPlaying(playing); // danach geht es mit onClipEnd weiter
+        else if (playing && showing) ui.postDelayed(advance, settings.slideMs());
     }
 
     /** move: 1 vor, -1 zurück, doppelt wenn von Hand, 0 ohne Übergang. */
@@ -720,6 +798,10 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         final int id = ++request;
         final File file = photos.get(index);
         shownFile = file;
+        if (Photos.isVideo(file)) {
+            clip.play(file, settings.sound(), playing);
+            return;
+        }
         if (file.equals(nextFile) && nextBitmap != null) {
             Bitmap b = nextBitmap;
             dropNext();
@@ -739,9 +821,42 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
                         } else if (volume != null && album == null && !attached(volume)) {
                             removed();
                         } else {
-                            hint("Der Fernseher kann dieses Foto nicht lesen: " + Photos.name(file));
-                            schedule();
+                            unreadable("dieses Foto", file);
                         }
+                    }
+                });
+            }
+        });
+    }
+
+    private void unreadable(String what, File file) {
+        clip.stop();
+        if (!frame) hint("Der Fernseher kann " + what + " nicht lesen: " + Photos.name(file));
+        schedule();
+    }
+
+    @Override
+    public void onClipStart() {
+        slides.black();
+        Slides.write(caption, "");
+        describe(shownFile);
+        preload();
+    }
+
+    @Override public void onClipEnd() { advance.run(); }
+
+    @Override
+    public void onClipError() { if (showing) unreadable("dieses Video", shownFile); }
+
+    /** Datum und Ort zum gezeigten Foto. */
+    private void describe(final File file) {
+        final int mode = settings.get(Settings.CAPTION);
+        decoder.execute(new Runnable() {
+            @Override public void run() {
+                final String text = Caption.of(MainActivity.this, file, mode);
+                ui.post(new Runnable() {
+                    @Override public void run() {
+                        if (showing && file.equals(shownFile) && mode == settings.get(Settings.CAPTION)) Slides.write(caption, text);
                     }
                 });
             }
@@ -750,10 +865,14 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     private void shown(Bitmap b, int move) {
         final int id = request;
-        long ms = move == 0 ? 0 : settings.effectMs();
+        Slides.write(caption, "");
+        describe(shownFile);
+        final boolean after = clip.active();
+        long ms = move == 0 || after ? 0 : settings.effectMs();
         if (Math.abs(move) == 2) ms = Math.min(ms, 300); // Blättern soll sofort reagieren
         slides.show(b, settings.get(Settings.EFFECT), ms, move < 0 ? -1 : 1, settings.fill(), new Runnable() {
             @Override public void run() {
+                if (after) clip.stop(); // erst jetzt, sonst blitzt der Hintergrund auf
                 if (id != request) return;
                 schedule();
                 preload();
@@ -767,6 +886,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         final File file = photos.get((index + 1) % photos.size());
         final boolean fill = settings.fill();
         dropNext();
+        if (Photos.isVideo(file)) return;
         decoder.execute(new Runnable() {
             @Override public void run() {
                 if (id != request) return;
@@ -787,28 +907,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         nextBitmap = null;
     }
 
-    /** Liest das Original und verkleinert höchstens auf die Auflösung des Bildschirms. */
-    Bitmap decode(File file, final boolean fill) {
-        try {
-            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),
-                    new ImageDecoder.OnHeaderDecodedListener() {
-                        @Override public void onHeaderDecoded(ImageDecoder d, ImageDecoder.ImageInfo info,
-                                ImageDecoder.Source src) {
-                            Size s = info.getSize();
-                            float f = Math.min(1f, Slides.scale(s.getWidth(), s.getHeight(), surfaceW, surfaceH, fill));
-                            d.setTargetSize(Math.max(1, Math.round(s.getWidth() * f)),
-                                    Math.max(1, Math.round(s.getHeight() * f)));
-                            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
-                        }
-                    });
-        } catch (IOException e) {
-            return null;
-        } catch (RuntimeException e) {
-            return null;
-        } catch (OutOfMemoryError e) {
-            return null;
-        }
-    }
+    Bitmap decode(File file, boolean fill) { return Slides.decode(file, surfaceW, surfaceH, fill); }
 
     private final Runnable hideHint = new Runnable() {
         @Override public void run() { overlay.setVisibility(View.GONE); }
@@ -846,6 +945,12 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override
     public boolean onKeyDown(int code, KeyEvent e) {
+        if (frame) {
+            if (code == KeyEvent.KEYCODE_VOLUME_UP || code == KeyEvent.KEYCODE_VOLUME_DOWN || code == KeyEvent.KEYCODE_VOLUME_MUTE)
+                return super.onKeyDown(code, e);
+            closeShow();
+            return true;
+        }
         if (mirroring) {
             if (code != KeyEvent.KEYCODE_DPAD_UP) return super.onKeyDown(code, e);
             traceWanted = !traceWanted;
@@ -914,11 +1019,10 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     public void onDelete(final File f) {
         final boolean whole = store.owns(f);
         final String name = whole ? f.getName() : f.getParentFile().getName();
-        int n = whole ? store.photos(name).size() : 1;
         if (ask.getVisibility() == View.VISIBLE) return;
-        ask.open(whole ? "Album „" + name + "“ löschen?" : "Dieses Foto löschen?",
-                (whole ? (n == 1 ? "1 Foto wird" : n + " Fotos werden") : Photos.name(f) + " wird")
-                        + " vom Fernseher entfernt. Auf dem Handy ändert sich nichts.",
+        ask.open(whole ? "Album „" + name + "“ löschen?" : Photos.isVideo(f) ? "Dieses Video löschen?" : "Dieses Foto löschen?",
+                "Vom Fernseher entfernt: " + (whole ? Photos.count(store.photos(name)) : Photos.name(f))
+                        + ". Auf dem Handy ändert sich nichts.",
                 getCurrentFocus(), new Runnable() {
                     @Override public void run() {
                         if (whole) store.delete(name); else store.delete(f);

@@ -1,8 +1,10 @@
 package de.fototv;
 
+import android.content.Context;
 import android.graphics.Bitmap;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -23,7 +25,15 @@ final class Store {
         this.root = root;
         this.thumbs = thumbs;
         root.mkdirs();
-        // Reste abgebrochener Übertragungen entfernen
+    }
+
+    /** Derselbe Speicher für App und Bildschirmschoner. */
+    static Store of(Context c) {
+        return new Store(new File(c.getFilesDir(), "alben"), new File(c.getCacheDir(), "vorschau"));
+    }
+
+    /** Entfernt Reste abgebrochener Übertragungen. Nur beim Start der App, sonst träfe es laufende. */
+    void tidy() {
         for (File album : albums()) {
             File[] files = album.listFiles();
             if (files == null) continue;
@@ -110,30 +120,41 @@ final class Store {
         return Math.max(0, root.getUsableSpace() - RESERVE);
     }
 
-    /** Der Zähler im Dateinamen hält die Reihenfolge der Übertragung fest. */
+    /**
+     * Der Zähler im Dateinamen hält die Reihenfolge der Übertragung fest. Ist length -1, reicht der Inhalt bis zum Ende.
+     * Liegt das Foto schon im Album, bleibt es bei der vorhandenen Datei. Ohne Namen zählt dafür der Inhalt.
+     */
     File save(String album, String name, InputStream in, long length) throws IOException {
         if (length > free()) throw new IOException("Der Speicher des Fernsehers ist voll");
         File dir = new File(root, clean(album, "Fotos"));
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException("Album lässt sich nicht anlegen");
         long id;
         synchronized (this) { id = ++counter; }
-        File target = new File(dir, id + "_" + clean(name, "foto"));
+        String plain = clean(name, "foto");
+        File target = new File(dir, id + "_" + plain);
         File part = new File(dir, target.getName() + ".part");
         boolean ok = false;
         try {
             FileOutputStream out = new FileOutputStream(part);
             try {
                 byte[] buf = new byte[65536];
-                long left = length;
+                long left = length < 0 ? free() : length;
                 while (left > 0) {
                     int n = in.read(buf, 0, (int) Math.min(buf.length, left));
+                    if (n < 0 && length < 0) break;
                     if (n < 0) throw new IOException("Übertragung abgebrochen");
                     out.write(buf, 0, n);
                     left -= n;
                 }
+                if (length < 0 && left == 0) throw new IOException("Der Speicher des Fernsehers ist voll");
             } finally {
                 out.close();
             }
+            if (part.length() == 0) throw new IOException("Leere Datei");
+            boolean unnamed = clean(name, null) == null;
+            for (File f : photos(dir.getName()))
+                if (f.length() == part.length() && (unnamed ? same(f, part) : Photos.name(f).equals(plain))) return f;
+            if (!Photos.isPhoto(target) && !Photos.isVideo(target)) target = new File(target.getPath() + Photos.ending(part));
             ok = part.renameTo(target);
             if (!ok) throw new IOException("Foto lässt sich nicht speichern");
             return target;
@@ -143,6 +164,25 @@ final class Store {
                 dir.delete(); // entfernt nur ein leeres Album
             }
         }
+    }
+
+    private static boolean same(File a, File b) throws IOException {
+        InputStream x = new FileInputStream(a), y = new FileInputStream(b);
+        try {
+            byte[] p = new byte[65536], q = new byte[65536];
+            int n;
+            while ((n = fill(x, p)) > 0) if (fill(y, q) != n || !Arrays.equals(p, q)) return false;
+            return true;
+        } finally {
+            x.close();
+            y.close();
+        }
+    }
+
+    private static int fill(InputStream in, byte[] buf) throws IOException {
+        int at = 0, n;
+        while (at < buf.length && (n = in.read(buf, at, buf.length - at)) > 0) at += n;
+        return at;
     }
 
     void delete(String album) {

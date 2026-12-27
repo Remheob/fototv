@@ -110,9 +110,11 @@ final class Ui {
         return p;
     }
 
-    static LinearLayout.LayoutParams row(Context c) {
+    static LinearLayout.LayoutParams row(Context c) { return row(c, 8); }
+
+    static LinearLayout.LayoutParams row(Context c, int gap) {
         LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(-1, -2);
-        p.bottomMargin = dp(c, 8);
+        p.bottomMargin = dp(c, gap);
         return p;
     }
 }

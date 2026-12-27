@@ -4,14 +4,23 @@ import android.content.Context;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.ImageDecoder;
 import android.graphics.Paint;
 import android.graphics.PorterDuff;
 import android.graphics.PorterDuffXfermode;
 import android.graphics.Rect;
 import android.os.SystemClock;
+import android.util.Size;
 import android.view.Choreographer;
+import android.view.Display;
+import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.widget.FrameLayout;
+import android.widget.TextView;
+
+import java.io.File;
+import java.io.IOException;
 
 /** Zeichnet die Fotos in Panelauflösung, mit Übergang vom alten zum neuen. */
 final class Slides extends SurfaceView implements SurfaceHolder.Callback, Choreographer.FrameCallback {
@@ -27,7 +36,78 @@ final class Slides extends SurfaceView implements SurfaceHolder.Callback, Choreo
         getHolder().addCallback(this);
     }
 
+    /** Auflösung, in der die Fotos gezeichnet werden. */
+    static int[] panel(Context c, Display display) {
+        Display.Mode m = best(display);
+        // Sony meldet 4K-Panels über dieses Merkmal, auch wenn der Modus 1080p nennt
+        if (m.getPhysicalWidth() < 3840 && c.getPackageManager().hasSystemFeature("com.sony.dtv.hardware.panel.qfhd"))
+            return new int[]{3840, 2160};
+        return new int[]{m.getPhysicalWidth(), m.getPhysicalHeight()};
+    }
+
+    static Display.Mode best(Display display) {
+        Display.Mode now = display.getMode(), best = now;
+        for (Display.Mode m : display.getSupportedModes()) {
+            if (m.getPhysicalWidth() > best.getPhysicalWidth()
+                    && Math.abs(m.getRefreshRate() - now.getRefreshRate()) < 1) best = m;
+        }
+        return best;
+    }
+
+    /** Liest das Original und verkleinert höchstens auf die Auflösung des Bildschirms. */
+    static Bitmap decode(File file, final int w, final int h, final boolean fill) {
+        try {
+            return ImageDecoder.decodeBitmap(ImageDecoder.createSource(file),
+                    new ImageDecoder.OnHeaderDecodedListener() {
+                        @Override public void onHeaderDecoded(ImageDecoder d, ImageDecoder.ImageInfo info,
+                                ImageDecoder.Source src) {
+                            Size s = info.getSize();
+                            float f = Math.min(1f, scale(s.getWidth(), s.getHeight(), w, h, fill));
+                            d.setTargetSize(Math.max(1, Math.round(s.getWidth() * f)),
+                                    Math.max(1, Math.round(s.getHeight() * f)));
+                            d.setAllocator(ImageDecoder.ALLOCATOR_SOFTWARE);
+                        }
+                    });
+        } catch (IOException e) {
+            return null;
+        } catch (RuntimeException e) {
+            return null;
+        } catch (OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    /** Datum und Ort klein unten rechts, ohne Kasten. */
+    static TextView caption(Context c) {
+        TextView t = Ui.text(c, "", 18, 0xFFF2F4F7);
+        t.setGravity(Gravity.END);
+        t.setShadowLayer(Ui.dp(c, 4), 0, Ui.dp(c, 1), 0xFF000000);
+        t.setPadding(Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8), Ui.dp(c, 8));
+        return t;
+    }
+
+    static FrameLayout.LayoutParams captionPlace(Context c) {
+        FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END);
+        p.setMargins(0, 0, Ui.dp(c, 40), Ui.dp(c, 24));
+        return p;
+    }
+
+    static void write(TextView caption, String text) {
+        caption.setText(text);
+        caption.setVisibility(text == null || text.isEmpty() ? GONE : VISIBLE);
+    }
+
     Bitmap current() { return to; }
+
+    /** Leerer Hintergrund für ein Video. */
+    void black() {
+        clear();
+        if (!ready) return;
+        Canvas c = getHolder().lockHardwareCanvas();
+        if (c == null) return;
+        c.drawColor(Color.BLACK);
+        getHolder().unlockCanvasAndPost(c);
+    }
 
     /** done läuft, wenn der Übergang fertig ist. */
     void show(Bitmap b, int effect, long ms, int direction, boolean fill, Runnable done) {

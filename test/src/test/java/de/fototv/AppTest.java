@@ -230,7 +230,7 @@ public class AppTest {
         a.onReady(null);
         shadowOf(Looper.getMainLooper()).idle();
         shot("tv-airplay-start.png");
-        for (int i = 0; i < 6; i++) { a.onHelp(i); shadowOf(Looper.getMainLooper()).idle(); shot("hilfe" + i + ".png"); }
+        for (int i = 0; i < 7; i++) { a.onHelp(i); shadowOf(Looper.getMainLooper()).idle(); shot("hilfe" + i + ".png"); }
         assertEquals(View.VISIBLE, a.help.getVisibility());
         a.onBackPressed();
         assertEquals(View.GONE, a.help.getVisibility());
@@ -345,6 +345,89 @@ public class AppTest {
         assertEquals(24, a.airplay.name().length());
         a.airplay.rename(" ");
         assertEquals("FotoTV", a.airplay.name());
+    }
+
+    static byte[] neu(String n) throws Exception { return Files.readAllBytes(Paths.get("/tmp/neu/" + n)); }
+
+    @Test public void datumUndOrt() throws Exception {
+        assertEquals("14. Juli 2026\nCartagena, Kolumbien", Caption.of(a, new File("/tmp/neu/IMG_0001.jpg"), Settings.CAPTION_ALL));
+        assertEquals("24. Dezember 2026\nKarsdorf", Caption.of(a, new File("/tmp/neu/IMG_0002.jpg"), Settings.CAPTION_ALL));
+        assertEquals("24. Dezember 2026", Caption.of(a, new File("/tmp/neu/IMG_0002.jpg"), 1));
+        assertEquals("2. März 2025", Caption.of(a, new File("/tmp/neu/IMG_0003.jpg"), Settings.CAPTION_ALL));
+        assertEquals("", Caption.of(a, new File("/tmp/neu/IMG_0001.jpg"), Settings.CAPTION_OFF));
+        assertEquals("", Caption.of(a, new File("/tmp/web/a.jpg"), Settings.CAPTION_ALL));
+        assertEquals("München", Caption.place(a, 48.17, 11.50));
+        assertEquals("Rom, Italien", Caption.place(a, 41.8902, 12.4922));
+        assertEquals("Weinböhla", Caption.place(a, 51.165, 13.57));
+        assertEquals("mitten im Atlantik", "", Caption.place(a, 30, -40));
+        assertEquals(20261224183000L + 0, Photos.utc("20261224T183000.000Z") - (TimeZone.getDefault().getRawOffset() / 3600000) * 10000L);
+        assertEquals(0, Photos.utc("19040101T000000.000Z"));
+
+        assertEquals(200, post("/upload?album=Reise&name=IMG_0001.jpg", neu("IMG_0001.jpg")));
+        until(() -> a.slides.current() != null);
+        android.widget.TextView t = (android.widget.TextView) ((android.view.ViewGroup) a.slides.getParent()).getChildAt(2);
+        until(() -> t.getText().toString().startsWith("14. Juli"));
+        c.visible();
+        shot("tv-ort.png");
+        a.change(Settings.CAPTION, 1);
+        until(() -> t.getText().toString().equals("14. Juli 2026"));
+        a.change(Settings.CAPTION, 1);
+        until(() -> !t.isShown());
+    }
+
+    String raw(String request) throws Exception {
+        try (Socket s = new Socket("127.0.0.1", a.server.port())) {
+            s.getOutputStream().write(request.getBytes("ISO-8859-1"));
+            return new String(s.getInputStream().readAllBytes(), "UTF-8").split("\r\n")[0];
+        }
+    }
+
+    /** So schickt der Kurzbefehl ein Album: ohne Namen, manchmal in Stücken. */
+    @Test public void kurzbefehl() throws Exception {
+        for (int k = 0; k < 2; k++) for (int i = 1; i < 4; i++) assertEquals(200, post("/upload?album=Kolumbien", neu("IMG_000" + i + ".jpg")));
+        List<File> all = a.store.photos("Kolumbien");
+        assertEquals("beim zweiten Mal kommt nichts doppelt an", 3, all.size());
+        for (File f : all) assertEquals("foto.jpg", Photos.name(f));
+
+        String body = new String(neu("IMG_0003.jpg"), "ISO-8859-1");
+        body = Integer.toHexString(1000) + "\r\n" + body.substring(0, 1000) + "\r\n" + Integer.toHexString(body.length() - 1000) + ";x=1\r\n" + body.substring(1000) + "\r\n0\r\n\r\n";
+        assertEquals("HTTP/1.1 200 OK", raw("POST /upload?album=Stuecke HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n" + body));
+        assertArrayEquals(neu("IMG_0003.jpg"), Files.readAllBytes(a.store.photos("Stuecke").get(0).toPath()));
+        assertEquals("HTTP/1.1 500 Error", raw("POST /upload?album=Leer HTTP/1.1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"));
+        assertFalse(a.store.dir("Leer").exists());
+    }
+
+    @Test public void videos() throws Exception {
+        File d = Files.createTempDirectory("stick").toFile();
+        for (String n : new String[]{"IMG_1.HEIC", "IMG_1.MOV", "IMG_2.MOV", "film.mp4", "text.txt"}) Files.write(new File(d, n).toPath(), new byte[]{1});
+        List<File> found = Photos.in(d, false);
+        Collections.sort(found, Photos.BY_NAME);
+        List<String> names = new ArrayList<>();
+        for (File f : found) names.add(f.getName());
+        assertEquals("Live Photo zählt einmal", Arrays.asList("film.mp4", "IMG_1.HEIC", "IMG_2.MOV"), names);
+        assertEquals("1 Foto, 2 Videos", Photos.count(found));
+        a.store.save("Clips", null, new ByteArrayInputStream("\0\0\0\024ftypqt  \0\0\0\0".getBytes("ISO-8859-1")), 16);
+        assertEquals("foto.mov", Photos.name(a.store.photos("Clips").get(0)));
+        assertTrue(get("/status").contains("\"text\":\"1 Video\""));
+    }
+
+    @Test public void bilderrahmen() throws Exception {
+        for (int i = 1; i < 4; i++) a.store.save("Reise", "IMG_" + i + ".jpg", new ByteArrayInputStream(neu("IMG_000" + i + ".jpg")), neu("IMG_000" + i + ".jpg").length);
+        wait(200);
+        assertFalse(a.showing);
+        a.onUserInteraction();
+        wait(200);
+        assertFalse("Bedienung zählt neu", a.showing);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(110));
+        until(() -> a.frame && a.slides.current() != null);
+        assertEquals(3, a.photos.size());
+        key(KeyEvent.KEYCODE_DPAD_CENTER);
+        assertFalse(a.showing);
+        assertTrue(a.home.isShown());
+        a.change(Settings.FRAME, -1);
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(400));
+        for (int i = 0; i < 10; i++) { Thread.sleep(20); wait(0); }
+        assertFalse("ausgeschaltet", a.showing);
     }
 
     @Test public void version() {

@@ -14,7 +14,8 @@ label.f{display:block;font-size:15px;color:var(--mut);margin-bottom:6px}
 input[type=text]{width:100%;font:inherit;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--fg)}
 button,.pick{font:inherit;min-height:44px;border-radius:10px;border:1px solid var(--line);background:transparent;color:var(--fg);padding:8px 14px}
 .pick{display:block;text-align:center;background:var(--acc);border-color:var(--acc);color:#fff;font-weight:600;padding:14px;margin-top:14px}
-@media(prefers-color-scheme:dark){.pick{color:#0b1420}}
+@media(prefers-color-scheme:dark){.pick:not(.second){color:#0b1420}}
+.second{background:transparent;color:var(--fg);border-color:var(--line);font-weight:400;padding:10px;margin-top:8px}
 .pick:focus-within{outline:3px solid var(--fg)}
 .pick input{position:absolute;opacity:0;width:1px;height:1px}
 .pick.off{opacity:.5}
@@ -30,10 +31,13 @@ progress{width:100%;height:10px;margin-top:14px;accent-color:var(--acc)}
 .grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
 .grid button{position:relative;padding:0;border:0;min-height:0;aspect-ratio:1;border-radius:6px;overflow:hidden;background:var(--line);font-size:12px;overflow-wrap:anywhere}
 .grid img{width:100%;height:100%;object-fit:cover;display:block}
+.grid .v::before{content:"Video";position:absolute;left:4px;top:4px;padding:1px 6px;border-radius:4px;background:#000b;color:#fff;font-size:12px}
 .grid .on{outline:3px solid var(--acc);outline-offset:-3px}
 .grid .on::after{content:"✓";position:absolute;right:4px;bottom:4px;width:24px;height:24px;border-radius:50%;background:var(--acc);color:#fff;font:700 15px/24px sans-serif}
 .space{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:10px 0 6px}
 .space div{height:100%;background:var(--acc)}.space.low div{background:var(--bad)}
+summary{font-weight:600}ol{padding-left:22px;margin:12px 0}li{margin:0 0 10px}
+.url{display:block;overflow-wrap:anywhere;background:var(--bg);border-radius:8px;padding:10px;margin:6px 0;user-select:all;-webkit-user-select:all;font:15px/1.4 ui-monospace,monospace}
 .del{color:var(--bad)}
 #remote{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}#remote button{flex:1}
 small{color:var(--mut);font-size:15px}
@@ -44,6 +48,7 @@ small{color:var(--mut);font-size:15px}
 <label class="f" for="album">Name des Albums auf dem Fernseher</label>
 <input type="text" id="album" maxlength="60" placeholder="Fotos" autocomplete="off">
 <label class="pick" id="pick">Fotos auswählen<input type="file" id="files" accept="image/*" multiple></label>
+<label class="pick second" id="vpick">Videos auswählen<input type="file" id="videos" accept="video/*" multiple></label>
 <progress id="bar" max="1" value="0" hidden></progress>
 <p id="msg" role="status">Lass das iPhone während der Übertragung entsperrt.</p>
 <button id="retry" hidden>Rest noch einmal senden</button>
@@ -54,6 +59,20 @@ small{color:var(--mut);font-size:15px}
 <h2>Auf dem Fernseher</h2>
 <section><b id="free"></b><div class="space" id="space"><div></div></div><small id="fit"></small></section>
 <section style="margin-top:12px"><div id="list"></div></section>
+<h2>Ganzes Album mit einem Tipp</h2>
+<section><details id="guide"><summary>Kurzbefehl einmal einrichten</summary>
+<ol>
+<li>Name des Albums aus der Fotos-App: <input type="text" id="cut" maxlength="60" placeholder="Fotos" autocomplete="off"></li>
+<li>Adresse kopieren:<span class="url" id="url"></span><button id="copy">Kopieren</button> <small id="copied" role="status"></small></li>
+<li>App „Kurzbefehle“ öffnen und mit + einen neuen Kurzbefehl anlegen.</li>
+<li>Aktion „Fotos suchen“ hinzufügen. Filter: Album ist dein Album.</li>
+<li>Aktion „Mit jedem wiederholen“ hinzufügen.</li>
+<li>Aktion „Inhalte von URL abrufen“ in die Wiederholung ziehen und die Adresse einsetzen.</li>
+<li>Dort die Details aufklappen. Methode: POST. Haupttext: Datei. Als Datei das Objekt aus der Wiederholung wählen.</li>
+<li>Kurzbefehl benennen und auf den Home-Bildschirm legen.</li>
+</ol>
+<small>Danach genügt ein Tipp. FotoTV muss geöffnet sein. Was schon auf dem Fernseher liegt, kommt nicht doppelt an. Beim ersten Mal fragt das iPhone, ob es auf Fotos und das lokale Netzwerk zugreifen darf. Ändert sich die Adresse des Fernsehers, muss sie auch im Kurzbefehl neu stehen.</small>
+</details></section>
 <h2>Name des Fernsehers</h2>
 <section><label class="f" for="tv">So heißt er am iPhone bei „Bildschirmsynchronisierung“</label>
 <input type="text" id="tv" maxlength="40" autocomplete="off">
@@ -69,8 +88,12 @@ function send(file,album,done){return new Promise((ok,no)=>{
   x.onload=()=>x.status==200?ok():no(new Error(x.responseText||"Fehler "+x.status));
   x.onerror=()=>no(new Error("Der Fernseher antwortet nicht"));
   x.send(file)})}
+const lock=on=>{for(const[i,l]of[["files","pick"],["videos","vpick"]]){$(i).disabled=on;$(l).classList.toggle("off",on)}};
+const clear=()=>{$("files").value=$("videos").value=""};
 const size=n=>n<1e9?Math.round(n/1e6)+" MB":(n/1e9).toLocaleString("de",{minimumFractionDigits:1,maximumFractionDigits:1})+" GB";
-const some=n=>n==1?"1 Foto":n+" Fotos",q=encodeURIComponent;
+const q=encodeURIComponent,num=(n,a,b)=>n==1?"1 "+a:n+" "+b;
+const some=(n,v=0)=>!v?num(n,"Foto","Fotos"):n==v?num(v,"Video","Videos"):num(n-v,"Foto","Fotos")+", "+num(v,"Video","Videos");
+const vids=l=>l.filter(f=>f.video||/^video/.test(f.type)).length;
 async function missing(files,album){
   const body=files.map(f=>f.size+" "+f.name.replace(/\n/g," ")).join("\n");
   const x=await fetch("/missing?album="+q(album),{method:"POST",body});if(!x.ok)throw 0;
@@ -81,29 +104,29 @@ async function run(all,album){
   // Klappt die Prüfung nicht, wird einfach alles übertragen
   try{files=await missing(all,album)}catch(e){}
   const known=all.length-files.length;
-  const skip=known?(known==1?" 1 Foto war schon da.":` ${known} Fotos waren schon da.`):"";
-  if(!files.length){$("files").value="";rest=[];$("retry").hidden=true;$("bar").hidden=true;
-    say(all.length==1?"Das Foto ist schon auf dem Fernseher.":"Diese Fotos sind schon alle auf dem Fernseher.");return}
+  const skip=known?(known==1?" 1 war schon da.":` ${known} waren schon da.`):"";
+  if(!files.length){clear();rest=[];$("retry").hidden=true;$("bar").hidden=true;
+    say("Schon alles auf dem Fernseher.");return}
   await load();
   const need=files.reduce((s,f)=>s+f.size,0);
-  if(state&&need>state.free){$("files").value="";
-    say(`Zu wenig Platz: Die Auswahl braucht ${size(need)}, frei sind ${size(state.free)}. Lösche unten Fotos oder wähle weniger aus.`,true);return}
-  busy=true;$("files").disabled=true;$("pick").classList.add("off");$("retry").hidden=true;$("bar").hidden=false;
+  if(state&&need>state.free){clear();
+    say(`Zu wenig Platz: Die Auswahl braucht ${size(need)}, frei sind ${size(state.free)}. Lösche unten etwas oder wähle weniger aus.`,true);return}
+  busy=true;lock(true);$("retry").hidden=true;$("bar").hidden=false;
   const total=files.reduce((s,f)=>s+f.size,0)||1;let sent=0,i=0,err=null;
   for(;i<files.length&&!err;i++){
-    say(`Foto ${i+1} von ${files.length} wird übertragen …`);
+    say(`${i+1} von ${files.length} wird übertragen …`);
     for(let t=0;t<3;t++){
       try{await send(files[i],album,n=>$("bar").value=(sent+n)/total);err=null;break}
       catch(e){err=e;await new Promise(r=>setTimeout(r,1500))}
     }
     if(err)break;sent+=files[i].size;
   }
-  busy=false;$("files").disabled=false;$("pick").classList.remove("off");$("files").value="";
+  busy=false;lock(false);clear();
   if(err){rest=files.slice(i);restAlbum=album;$("retry").hidden=false;say(`${i} von ${files.length} übertragen. ${err.message}.`,true)}
-  else{rest=[];$("bar").hidden=true;say(some(files.length)+" übertragen."+skip)}
+  else{rest=[];$("bar").hidden=true;say(some(files.length,vids(files))+" übertragen."+skip)}
   load();
 }
-$("files").onchange=e=>{const a=$("album").value.trim()||"Fotos";localStorage.album=$("album").value.trim();run([...e.target.files],a)};
+$("files").onchange=$("videos").onchange=e=>{const a=$("album").value.trim()||"Fotos";localStorage.album=$("album").value.trim();run([...e.target.files],a)};
 $("retry").onclick=()=>run(rest,restAlbum);
 const post=u=>fetch(u,{method:"POST"}).catch(()=>say("Der Fernseher antwortet nicht.",true)).then(()=>setTimeout(load,300));
 document.querySelectorAll("[data-do]").forEach(b=>b.onclick=()=>post("/tv?do="+b.dataset.do));
@@ -120,6 +143,12 @@ $("tvsave").onclick=async()=>{
     await new Promise(r=>setTimeout(r,500));const s=await(await fetch("/status")).json();$("tv").value=s.tv;
     $("tvmsg").textContent=`Heißt jetzt „${s.tv}“.`}
   catch(e){$("tvmsg").textContent="Der Fernseher antwortet nicht."}};
+const link=()=>{$("url").textContent=`${location.origin}/upload?album=${q($("cut").value.trim()||"Fotos")}`;$("copied").textContent=""};
+$("cut").value=localStorage.album||"";$("cut").oninput=link;link();
+$("copy").onclick=()=>{
+  // Die Zwischenablage-Schnittstelle gibt es nur mit https
+  const r=document.createRange();r.selectNodeContents($("url"));const s=getSelection();s.removeAllRanges();s.addRange(r);
+  $("copied").textContent=document.execCommand("copy")?"Kopiert.":"Adresse gedrückt halten und kopieren."};
 let drawn="";
 async function load(){
   let s;try{s=await(await fetch("/status")).json()}catch(e){return}
@@ -131,7 +160,8 @@ async function load(){
   $("free").textContent=s.free?`Noch ${size(s.free)} frei`:"Der Speicher ist voll";
   $("space").className="space"+(s.free<3e8?" low":"");
   $("space").firstChild.style.width=100*used/((used+s.free)||1)+"%";
-  $("fit").textContent=(count?`${some(count)} belegen ${size(used)}. `:"")+(count&&s.free?`Platz für etwa ${Math.floor(s.free/(used/count)).toLocaleString("de")} weitere.`:"");
+  $("fit").textContent=(count?`${size(used)} belegt. `:"")
+    +(count&&s.free&&!s.albums.some(a=>/Video/.test(a.text))?`Platz für etwa ${Math.floor(s.free/(used/count)).toLocaleString("de")} weitere Fotos.`:"");
   // Nur bei Änderungen neu zeichnen, sonst springt die Seite beim Ansehen
   const key=JSON.stringify(s.albums);if(key==drawn)return;drawn=key;
   if(!s.albums.some(a=>a.name==open)){open="";picked=null}
@@ -141,7 +171,7 @@ async function load(){
 function album(a){
   const box=el("div","album"),head=btn("",()=>{open=open==a.name?"":a.name;picked=null;drawn="";load()},"head");
   head.setAttribute("aria-expanded",open==a.name);
-  const n=el("span",null,a.name);n.append(el("small",null,`${some(a.count)}, ${size(a.size)}`));
+  const n=el("span",null,a.name);n.append(el("small",null,`${a.text}, ${size(a.size)}`));
   const pic=el("i");head.append(pic,n);box.append(head);
   fetch("/photos?album="+q(a.name)).then(r=>r.json()).then(list=>{
     if(list.length){const i=thumb(a.name,list[0].file);i.onerror=()=>i.replaceWith(pic);pic.replaceWith(i)}
@@ -153,11 +183,11 @@ function photos(a,list){
     act.textContent="";
     if(picked){
       const n=picked.size;
-      if(n)act.append(sure(some(n)+" löschen",async()=>{
+      if(n)act.append(sure(some(n,list.filter(p=>p.video&&picked.has(p.file)).length)+" löschen",async()=>{
         const files=[...picked];picked=null;
         for(const f of files)await fetch(`/delete?album=${q(a.name)}&file=${q(f)}`,{method:"POST"}).catch(()=>{});
         drawn="";load()}));
-      else act.append(el("small",null,"Fotos zum Löschen antippen"));
+      else act.append(el("small",null,"Zum Löschen antippen"));
       act.append(btn("Abbrechen",()=>{picked=null;redraw()}));
     }else act.append(
       btn("Diashow",()=>post("/tv?do=show&album="+q(a.name))),
@@ -170,7 +200,7 @@ function photos(a,list){
     const b=btn("",()=>{
       if(!picked)return post(`/tv?do=show&album=${q(a.name)}&file=${q(p.file)}`);
       picked.has(p.file)?picked.delete(p.file):picked.add(p.file);redraw()});
-    b.dataset.file=p.file;b.setAttribute("aria-label",p.name);
+    b.dataset.file=p.file;if(p.video)b.className="v";b.setAttribute("aria-label",p.name);
     const i=thumb(a.name,p.file);i.onerror=()=>{b.textContent=p.name};b.append(i);grid.append(b)}
   redraw();
   return[act,grid]}
