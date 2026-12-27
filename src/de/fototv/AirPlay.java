@@ -46,7 +46,7 @@ public class AirPlay {
     private final SharedPreferences prefs;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
-    private final Video video = new Video();
+    private final Video video = new Video(new Runnable() { @Override public void run() { onNoDecoder(); } });
     private final List<NsdManager.RegistrationListener> services = new ArrayList<NsdManager.RegistrationListener>();
     private WifiManager.MulticastLock multicast;
     private volatile long handle;
@@ -54,8 +54,12 @@ public class AirPlay {
     private int connections;
     private long connectedAt;
     private boolean mirroring;
+    private final boolean panel4k;
+    /** Dem iPhone wird 4K in H.265 angeboten. */
+    private volatile boolean uhd;
 
-    AirPlay(Context c, Listener l) {
+    AirPlay(Context c, boolean panel4k, Listener l) {
+        this.panel4k = panel4k;
         context = c.getApplicationContext();
         listener = l;
         prefs = c.getSharedPreferences("airplay", Context.MODE_PRIVATE);
@@ -128,14 +132,15 @@ public class AirPlay {
         long h = n.nativeInit(this, address(), NAME, new File(context.getFilesDir(), "airplay.pem").getPath(), true, false);
         if (h == 0) throw new IllegalStateException("AirPlay lässt sich nicht starten");
         n.nativeServerAudioConfigure(h, 0, 95, 0, true, false, true, false, false);
-        // Full HD in H.264 kann jeder Decoder
-        n.nativeSetH265Enabled(h, false);
+        uhd = panel4k && prefs.getBoolean("uhd", true) && Video.supports(Video.decoder(Video.HEVC, false), Video.HEVC, 3840, 2160, 30);
+        Trace.add(uhd ? "Angeboten: 4K in H.265" : "Angeboten: Full HD in H.264");
+        n.nativeSetH265Enabled(h, uhd);
         n.nativeSetCodecs(h, false, true);
         n.nativeSetHlsEnabled(h, false);
         n.nativeSetLang(h, "de");
-        n.nativeSetPlist(h, "maxFPS", 60);
+        n.nativeSetPlist(h, "maxFPS", uhd ? 30 : 60);
         n.nativeSetPlist(h, "overscanned", 0);
-        n.nativeSetDisplaySize(h, 1920, 1080, 60);
+        n.nativeSetDisplaySize(h, uhd ? 3840 : 1920, uhd ? 2160 : 1080, uhd ? 30 : 60);
         int port = n.nativeStart(h, PORT);
         if (port < 0) {
             n.nativeDestroy(h);
@@ -208,6 +213,14 @@ public class AirPlay {
         if (mirroring == on) return;
         mirroring = on;
         ui.post(new Runnable() { @Override public void run() { listener.onMirror(on); } });
+    }
+
+    /** Ein Fernseher, der 4K meldet und dann kein Bild zeigt, bekommt ab jetzt Full HD in H.264. */
+    private void onNoDecoder() {
+        if (!uhd) return;
+        prefs.edit().putBoolean("uhd", false).apply();
+        Trace.add("4K klappt nicht, ab jetzt Full HD. Bitte neu verbinden");
+        restart();
     }
 
     // ---- Aufrufe aus dem nativen Teil ----

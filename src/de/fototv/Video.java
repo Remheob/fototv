@@ -34,7 +34,20 @@ final class Video {
     private int received;
     private volatile int shown;
 
+    /** Läuft, wenn kein Decoder ein Bild zeigt. */
+    private final Runnable gaveUp;
+
+    Video(Runnable gaveUp) { this.gaveUp = gaveUp; }
+
     int shown() { return shown; }
+
+    static boolean supports(MediaCodecInfo i, String mime, int w, int h, int fps) {
+        try {
+            return i != null && i.getCapabilitiesForType(mime).getVideoCapabilities().areSizeAndRateSupported(w, h, fps);
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
 
     static MediaCodecInfo decoder(String mime, boolean software) {
         for (MediaCodecInfo i : new MediaCodecList(MediaCodecList.REGULAR_CODECS).getCodecInfos()) {
@@ -128,7 +141,10 @@ final class Video {
                 plan++;
             }
         }
-        if (plan >= 3 && !kept.isEmpty()) gaveUpAt = SystemClock.elapsedRealtime();
+        if (plan >= 3 && !kept.isEmpty()) {
+            gaveUpAt = SystemClock.elapsedRealtime();
+            gaveUp.run();
+        }
     }
 
     private void failed(String why, Exception e) {

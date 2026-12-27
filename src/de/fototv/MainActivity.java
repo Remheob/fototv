@@ -24,13 +24,12 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.widget.FrameLayout;
-import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
 import com.google.zxing.BarcodeFormat;
+import com.google.zxing.EncodeHintType;
 import com.google.zxing.common.BitMatrix;
 import com.google.zxing.qrcode.QRCodeWriter;
 
@@ -40,11 +39,13 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.Inet4Address;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-public class MainActivity extends Activity implements Server.Listener, Browser.Listener, AirPlay.Listener {
+public class MainActivity extends Activity implements Server.Listener, Browser.Listener, Home.Listener,
+        AirPlay.Listener {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService decoder = Executors.newSingleThreadExecutor();
     private final ExecutorService loader = Executors.newSingleThreadExecutor();
@@ -53,11 +54,10 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     Settings settings;
     private Photos library;
 
-    private View home;
-    private ImageView qr;
-    private TextView address;
-    private LinearLayout list;
-    private String homeState = "";
+    Home home;
+    Help help;
+    private View helpReturn;
+    private String shownUrl;
 
     // USB-Stick
     Browser browser;
@@ -87,7 +87,6 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     AirPlay airplay;
     private FrameLayout front;
     private SurfaceView mirror;
-    private TextView mirrorHint;
     boolean mirroring;
     private TextView trace;
     private boolean traceWanted;
@@ -108,8 +107,9 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         root.addView(mirror = buildMirror(), new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
         root.addView(front = new FrameLayout(this));
         front.addView(show = buildShow());
-        front.addView(home = buildHome());
+        front.addView(home = new Home(this, store, this));
         front.addView(browser = new Browser(this, this));
+        front.addView(help = new Help(this, new Runnable() { @Override public void run() { closeHelp(); } }));
         front.addView(panel = buildPanel(), new FrameLayout.LayoutParams(Ui.dp(this, 440), -1, Gravity.END));
         trace = Ui.text(this, "", 14, Color.WHITE);
         trace.setBackgroundColor(0xCC000000);
@@ -117,13 +117,14 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         trace.setVisibility(View.GONE);
         root.addView(trace, new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM));
         setContentView(root);
-        show.setVisibility(View.GONE);
+        visible(false);
         browser.setVisibility(View.GONE);
+        help.setVisibility(View.GONE);
         panel.setVisibility(View.GONE);
         try {
             server = new Server(store, asset("index.html"), port(), this);
         } catch (IOException e) {
-            address.setText("Port " + port() + " ist belegt. Bitte den Fernseher neu starten.");
+            Trace.add("Port " + port(), e); // steht dann auf der Startseite
         }
         refresh.run();
         airplay = airplay();
@@ -132,7 +133,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     int port() { return Server.PORT; }
 
-    AirPlay airplay() { return new AirPlay(this, this); }
+    AirPlay airplay() { return new AirPlay(this, surfaceW >= 3840, this); }
 
     List<Usb.Volume> volumes() { return Usb.find(this); }
 
@@ -147,6 +148,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         decoder.shutdownNow();
         loader.shutdownNow();
         browser.destroy();
+        home.destroy();
         super.onDestroy();
     }
 
@@ -191,47 +193,6 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     // ---- Startseite ----
 
-    private View buildHome() {
-        LinearLayout row = new LinearLayout(this);
-        row.setBackgroundColor(Ui.BG);
-        row.setPadding(Ui.dp(this, 48), Ui.dp(this, 36), Ui.dp(this, 48), Ui.dp(this, 28));
-
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        left.addView(Ui.text(this, "Fotos schicken", 30, Color.WHITE));
-        TextView how = Ui.text(this, "QR-Code mit der Handy-Kamera scannen", 17, Ui.MUTED);
-        how.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 16));
-        left.addView(how);
-        qr = new ImageView(this);
-        qr.setContentDescription("QR-Code mit der Adresse dieses Fernsehers");
-        left.addView(qr, new LinearLayout.LayoutParams(Ui.dp(this, 230), Ui.dp(this, 230)));
-        address = Ui.text(this, "", 19, Color.WHITE);
-        address.setPadding(0, Ui.dp(this, 14), 0, 0);
-        left.addView(address);
-        mirrorHint = Ui.text(this, "", 16, Ui.MUTED);
-        mirrorHint.setPadding(0, Ui.dp(this, 14), Ui.dp(this, 28), 0);
-        left.addView(mirrorHint);
-        row.addView(left, new LinearLayout.LayoutParams(0, -2, 1));
-
-        LinearLayout right = new LinearLayout(this);
-        right.setOrientation(LinearLayout.VERTICAL);
-        list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        ScrollView scroll = new ScrollView(this);
-        scroll.setFocusable(false);
-        scroll.addView(list);
-        right.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        TextView options = Ui.button(this, "Einstellungen für die Diashow");
-        options.setOnClickListener(new View.OnClickListener() {
-            @Override public void onClick(View v) { openPanel(); }
-        });
-        LinearLayout.LayoutParams lp = Ui.row(this);
-        lp.topMargin = Ui.dp(this, 10);
-        right.addView(options, lp);
-        row.addView(right, new LinearLayout.LayoutParams(0, -1, 1));
-        return row;
-    }
-
     private final Runnable refresh = new Runnable() {
         @Override public void run() {
             ui.removeCallbacks(this);
@@ -258,79 +219,49 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         return checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED;
     }
 
-    private void heading(String s) {
-        TextView t = Ui.text(this, s, 22, Color.WHITE);
-        t.setPadding(0, list.getChildCount() == 0 ? 0 : Ui.dp(this, 14), 0, Ui.dp(this, 10));
-        list.addView(t);
-    }
-
-    private void note(String s) {
-        TextView t = Ui.text(this, s, 16, Ui.MUTED);
-        t.setPadding(0, 0, 0, Ui.dp(this, 8));
-        list.addView(t);
-    }
-
-    private void entry(String label, String tag, View.OnClickListener click) {
-        TextView b = Ui.button(this, label);
-        b.setTag(tag);
-        b.setOnClickListener(click);
-        list.addView(b, Ui.row(this));
-    }
-
     private void updateHome() {
-        String ip = server == null ? null : ip();
+        String url = url();
+        if (!String.valueOf(url).equals(shownUrl)) {
+            shownUrl = String.valueOf(url);
+            home.address(url != null ? url : server == null ? "Port " + port() + " ist belegt. Bitte den Fernseher neu starten."
+                    : "Der Fernseher ist nicht mit dem WLAN verbunden.", url == null ? null : qr(url));
+        }
         List<Usb.Volume> sticks = volumes();
-        boolean plugged = sticks.isEmpty() && Usb.plugged(this);
-        List<File> albums = store.albums();
-        StringBuilder key = new StringBuilder().append(ip).append(plugged).append(allowed());
-        for (Usb.Volume v : sticks) key.append('\n').append(v.name).append(v.dir);
-        for (File a : albums) key.append('\n').append(a.getName()).append(store.photos(a.getName()).size());
-        if (key.toString().equals(homeState)) return;
-        homeState = key.toString();
+        home.update(sticks, sticks.isEmpty() && Usb.plugged(this), allowed());
+    }
 
-        if (server != null) {
-            if (ip == null) {
-                address.setText("Der Fernseher ist nicht mit dem WLAN verbunden.");
-                qr.setImageDrawable(null);
-            } else {
-                String url = "http://" + ip + ":" + server.port();
-                address.setText(url);
-                qr.setImageBitmap(qr(url));
-            }
-        }
-        View focused = list.getFocusedChild();
-        boolean elsewhere = focused == null && getCurrentFocus() != null && getCurrentFocus().isShown();
-        Object keep = focused == null ? null : focused.getTag();
-        list.removeAllViews();
+    /** Adresse der Seite fürs Handy, null ohne Netz. */
+    private String url() {
+        String ip = server == null ? null : ip();
+        return ip == null ? null : "http://" + ip + ":" + server.port();
+    }
 
-        heading("USB-Stick");
-        for (final Usb.Volume v : sticks) {
-            entry(v.name, "usb:" + v.dir, new View.OnClickListener() {
-                @Override public void onClick(View b) { openStick(v); }
-            });
-        }
-        if (plugged) note("Ein Stick steckt, aber der Fernseher stellt ihn Apps nicht bereit. "
-                + "Am besten klappt es mit dem Format FAT32 oder exFAT.");
-        else if (sticks.isEmpty()) note("Kein Stick eingesteckt.");
+    @Override public void onStick(Usb.Volume v) { openStick(v); }
 
-        heading("Alben auf dem Fernseher");
-        if (albums.isEmpty()) note("Noch keine Fotos.");
-        for (final File a : albums) {
-            entry(a.getName() + "  (" + store.photos(a.getName()).size() + ")", a.getName(), new View.OnClickListener() {
-                @Override public void onClick(View v) { open(a.getName()); }
-            });
-        }
-        if (elsewhere) return;
-        View target = keep == null ? null : list.findViewWithTag(keep);
-        for (int i = 0; target == null && i < list.getChildCount(); i++)
-            if (list.getChildAt(i).isFocusable()) target = list.getChildAt(i);
-        if (target != null) target.requestFocus();
+    @Override public void onAlbum(String name) { open(name); }
+
+    // ---- Hilfe ----
+
+    @Override
+    public void onHelp(int topic) {
+        helpReturn = getCurrentFocus();
+        String url = url();
+        help.open(topic, url == null ? null : qr(url));
+        home.setVisibility(View.INVISIBLE);
+    }
+
+    private void closeHelp() {
+        if (help.getVisibility() != View.VISIBLE) return;
+        help.setVisibility(View.GONE);
+        if (showing || browser.getVisibility() == View.VISIBLE) return;
+        goHome();
+        if (helpReturn != null && helpReturn.isAttachedToWindow()) helpReturn.requestFocus();
     }
 
     private void goHome() {
         home.setVisibility(View.VISIBLE);
-        homeState = "";
         updateHome();
+        home.focus();
     }
 
     /** Adresse der aktiven Verbindung, nicht die von Wi-Fi Direct. */
@@ -344,7 +275,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     static Bitmap qr(String url) {
         try {
-            BitMatrix m = new QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 460, 460);
+            BitMatrix m = new QRCodeWriter().encode(url, BarcodeFormat.QR_CODE, 640, 640,
+                    Collections.singletonMap(EncodeHintType.MARGIN, 2));
             int w = m.getWidth(), h = m.getHeight();
             int[] px = new int[w * h];
             for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
@@ -394,8 +326,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override
     public void onReady(boolean ok) {
-        mirrorHint.setText(ok ? "Oder ohne Hochladen: am iPhone im Kontrollzentrum „Bildschirmsynchronisierung“ antippen und "
-                + AirPlay.NAME + " wählen." : "Die Bildschirmsynchronisierung ist auf diesem Fernseher nicht verfügbar.");
+        home.live(ok);
     }
 
     @Override
@@ -406,6 +337,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         if (on) {
             if (showing) closeShow();
             if (panel.getVisibility() == View.VISIBLE) closePanel();
+            closeHelp();
             // INVISIBLE behält das Layout, sonst fände die Fernbedienung danach kein Ziel
             front.setVisibility(View.INVISIBLE);
         } else {
@@ -508,7 +440,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         p.setOrientation(LinearLayout.VERTICAL);
         p.setBackgroundColor(0xF014181F);
         p.setPadding(Ui.dp(this, 28), Ui.dp(this, 32), Ui.dp(this, 40), Ui.dp(this, 28));
-        p.addView(Ui.text(this, "Diashow", 26, Color.WHITE));
+        p.addView(Ui.title(this, "Einstellungen der Diashow", 24));
         TextView how = Ui.text(this, "Ändern mit OK oder links und rechts", 15, Ui.MUTED);
         how.setPadding(0, 0, 0, Ui.dp(this, 14));
         p.addView(how);
@@ -546,13 +478,13 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         labels();
         panel.setVisibility(View.VISIBLE);
         // Der Fokus soll nicht hinter die Einstellungen wandern
-        ((ViewGroup) home).setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        home.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         browser.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         panel.findViewWithTag(0).requestFocus();
     }
 
     void closePanel() {
-        ((ViewGroup) home).setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        home.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         browser.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         panel.setVisibility(View.GONE);
         if (!showing && panelReturn != null && panelReturn.isShown()) panelReturn.requestFocus();
@@ -610,7 +542,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         playing = true;
         showing = true;
         overlay.setVisibility(View.GONE);
-        show.setVisibility(View.VISIBLE);
+        visible(true);
+        closeHelp();
         home.setVisibility(View.GONE);
         browser.setVisibility(View.GONE);
     }
@@ -676,6 +609,15 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         }
     }
 
+    /**
+     * Die Fläche der Diashow verschwindet erst, wenn sie selbst ausgeblendet ist. Ihr Rahmen allein genügt nicht:
+     * Sonst verdeckt das letzte Foto später den Bildschirm vom iPhone.
+     */
+    private void visible(boolean on) {
+        slides.setVisibility(on ? View.VISIBLE : View.GONE);
+        show.setVisibility(on ? View.VISIBLE : View.GONE);
+    }
+
     void closeShow() {
         boolean stick = album == null && browser.dir != null;
         File last = shownFile;
@@ -690,7 +632,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         if (stick) openFolder(browser.dir, last);
         else if (volume == null || browser.dir == null) goHome();
         else openFolder(browser.dir, null);
-        show.setVisibility(View.GONE);
+        visible(false);
         slides.clear();
         dropNext();
         shownFile = null;
@@ -847,7 +789,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
             return true;
         }
         if (panel.getVisibility() != View.VISIBLE) {
-            if (code == KeyEvent.KEYCODE_MENU || (showing && code == KeyEvent.KEYCODE_DPAD_UP)) {
+            if ((code == KeyEvent.KEYCODE_MENU && help.getVisibility() != View.VISIBLE) || (showing && code == KeyEvent.KEYCODE_DPAD_UP)) {
                 openPanel();
                 return true;
             }
@@ -881,6 +823,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
                 refreshFolder = false;
                 if (browser.dir != null) openFolder(browser.dir, null);
             }
+        } else if (help.getVisibility() == View.VISIBLE) {
+            closeHelp();
         } else if (showing) {
             closeShow();
         } else if (browser.dir != null && volume != null && !browser.dir.equals(volume.dir)) {

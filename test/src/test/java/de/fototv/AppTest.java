@@ -108,6 +108,8 @@ public class AppTest {
         shadowOf(Looper.getMainLooper()).idle();
         c.visible();
         shot("tv-alben.png");
+        assertEquals("Diashow verdeckt das iPhone-Bild nicht", View.GONE, a.slides.getVisibility());
+        assertEquals("zuletzt gezeigtes Album ist gewählt", "Weihnachten", a.home.findFocus().getTag());
 
         assertEquals(200, post("/tv?do=show&album=Weihnachten", new byte[0]));
         until(() -> "Weihnachten".equals(a.album));
@@ -227,6 +229,12 @@ public class AppTest {
         a.onReady(true);
         shadowOf(Looper.getMainLooper()).idle();
         shot("tv-airplay-start.png");
+        for (int i = 0; i < 6; i++) { a.onHelp(i); shadowOf(Looper.getMainLooper()).idle(); shot("hilfe" + i + ".png"); }
+        assertEquals(View.VISIBLE, a.help.getVisibility());
+        a.onBackPressed();
+        assertEquals(View.GONE, a.help.getVisibility());
+        assertTrue(a.home.isShown());
+        a.onHelp(Help.LIVE);
         // Hochformat: volle Höhe, schwarze Ränder
         a.onMirror(true);
         a.onMirrorSize(998, 2160);
