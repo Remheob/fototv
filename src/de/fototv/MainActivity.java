@@ -56,6 +56,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     Home home;
     Help help;
+    Ask ask;
     private View helpReturn;
     private String shownUrl;
 
@@ -91,6 +92,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     private TextView trace;
     private boolean traceWanted;
 
+    private Update update;
+
     LinearLayout panel;
     private View panelReturn;
 
@@ -99,7 +102,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         super.onCreate(state);
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         chooseResolution();
-        store = new Store(new File(getFilesDir(), "alben"));
+        store = new Store(new File(getFilesDir(), "alben"), new File(getCacheDir(), "vorschau"));
         settings = new Settings(getSharedPreferences("diashow", MODE_PRIVATE));
         library = new Photos(new File(getCacheDir(), "daten.txt"));
         FrameLayout root = new FrameLayout(this);
@@ -108,9 +111,10 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         root.addView(front = new FrameLayout(this));
         front.addView(show = buildShow());
         front.addView(home = new Home(this, store, this));
-        front.addView(browser = new Browser(this, this));
+        front.addView(browser = new Browser(this, store, this));
         front.addView(help = new Help(this, new Runnable() { @Override public void run() { closeHelp(); } }));
         front.addView(panel = buildPanel(), new FrameLayout.LayoutParams(Ui.dp(this, 440), -1, Gravity.END));
+        front.addView(ask = new Ask(this, new Runnable() { @Override public void run() { closeAsk(); } }));
         trace = Ui.text(this, "", 14, Color.WHITE);
         trace.setBackgroundColor(0xCC000000);
         trace.setPadding(Ui.dp(this, 24), Ui.dp(this, 16), Ui.dp(this, 24), Ui.dp(this, 16));
@@ -128,8 +132,15 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         }
         refresh.run();
         airplay = airplay();
+        update = new Update(this, new Update.Listener() {
+            @Override public void onUpdate(String text) { home.update(text); }
+        });
+        help.version = "Version " + update.version();
+        checkUpdate();
         watch.run();
     }
+
+    void checkUpdate() { update.check(); }
 
     int port() { return Server.PORT; }
 
@@ -140,6 +151,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     @Override
     protected void onDestroy() {
         airplay.destroy();
+        update.destroy();
         ui.removeCallbacksAndMessages(null);
         load++;
         browse++;
@@ -203,6 +215,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     };
 
     private boolean attached(Usb.Volume v) {
+        if (store.owns(v.dir)) return true;
         for (Usb.Volume o : volumes()) if (o.dir.equals(v.dir)) return true;
         return false;
     }
@@ -238,7 +251,13 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override public void onStick(Usb.Volume v) { openStick(v); }
 
-    @Override public void onAlbum(String name) { open(name); }
+    @Override
+    public void onAlbum(String name) {
+        volume = new Usb.Volume(name, store.dir(name));
+        openFolder(volume.dir, null);
+    }
+
+    @Override public void onUpdate() { update.install(); }
 
     // ---- Hilfe ----
 
@@ -335,6 +354,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         mirroring = on;
         traceWanted = false;
         if (on) {
+            closeAsk();
             if (showing) closeShow();
             if (panel.getVisibility() == View.VISIBLE) closePanel();
             closeHelp();
@@ -392,8 +412,9 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         loader.execute(new Runnable() {
             @Override public void run() {
                 if (id != browse) return;
-                final List<File> folders = Photos.folders(dir);
-                final List<File> found = library.sort(Photos.in(dir, false), order, new Photos.Progress() {
+                boolean stored = store.owns(dir);
+                final List<File> folders = stored ? new ArrayList<File>() : Photos.folders(dir);
+                final List<File> found = library.sort(stored ? store.photos(dir.getName()) : Photos.in(dir, false), order, new Photos.Progress() {
                     @Override public boolean on(final int done, final int total) {
                         ui.post(new Runnable() {
                             @Override public void run() { if (id == browse) browser.progress(done, total); }
@@ -420,12 +441,16 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override
     public void onPhoto(List<File> files, int at) {
-        begin(null, browser.dir.getName());
+        begin(store.owns(browser.dir) ? browser.dir.getName() : null, browser.dir.getName());
         started(files, files.get(at));
     }
 
     @Override
     public void onPlay(File dir) {
+        if (store.owns(dir)) {
+            open(dir.getName());
+            return;
+        }
         String name = dir.equals(volume.dir) ? volume.name : dir.getName();
         begin(null, name);
         loadPhotos(dir, true);
@@ -510,6 +535,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     }
 
     private boolean refreshFolder;
+    private File wanted;
 
     // ---- Diashow ----
 
@@ -539,17 +565,23 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         photos = new ArrayList<File>();
         index = 0;
         shownFile = null;
+        wanted = null;
         playing = true;
         showing = true;
         overlay.setVisibility(View.GONE);
+        closeAsk();
         visible(true);
         closeHelp();
         home.setVisibility(View.GONE);
         browser.setVisibility(View.GONE);
     }
 
-    void open(String name) {
+    void open(String name) { open(name, null); }
+
+    /** Beginnt mit dem gewünschten Foto, bei null mit dem ersten. */
+    private void open(String name, File first) {
         begin(name, name);
+        wanted = first;
         loadPhotos(null, false);
     }
 
@@ -585,7 +617,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
                 });
                 if (sorted == null) return;
                 ui.post(new Runnable() {
-                    @Override public void run() { if (id == load) started(sorted, first ? null : shownFile); }
+                    @Override public void run() { if (id == load) started(sorted, first ? wanted : shownFile); }
                 });
             }
         });
@@ -599,9 +631,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
             return;
         }
         photos = new ArrayList<File>(list);
-        index = Math.max(0, photos.indexOf(at));
+        int found = photos.indexOf(at);
+        // Ist das gezeigte Foto gelöscht, geht es an derselben Stelle weiter
+        index = found >= 0 ? found : at == null ? 0 : Math.min(index, photos.size() - 1);
         dropNext();
-        if (at != null && at.equals(shownFile)) {
+        if (found >= 0 && at.equals(shownFile)) {
             preload();
             schedule();
         } else {
@@ -619,7 +653,6 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     }
 
     void closeShow() {
-        boolean stick = album == null && browser.dir != null;
         File last = shownFile;
         showing = false;
         album = null;
@@ -629,9 +662,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         ui.removeCallbacks(advance);
         overlay.setVisibility(View.GONE);
         if (panel.getVisibility() == View.VISIBLE) closePanel();
-        if (stick) openFolder(browser.dir, last);
-        else if (volume == null || browser.dir == null) goHome();
-        else openFolder(browser.dir, null);
+        if (volume == null || browser.dir == null) goHome();
+        else openFolder(browser.dir, last);
         visible(false);
         slides.clear();
         dropNext();
@@ -779,6 +811,15 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         hint((index + 1) + " von " + photos.size());
     }
 
+    /** Wer die Diashow beendet, soll sie nicht mit dem nächsten Foto derselben Übertragung wieder sehen. */
+    private void dismiss() {
+        dismissed = album;
+        closeShow();
+    }
+
+    private String dismissed;
+    private long lastUpload = -30000;
+
     // ---- Fernbedienung ----
 
     @Override
@@ -788,7 +829,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
             traceWanted = !traceWanted;
             return true;
         }
-        if (panel.getVisibility() != View.VISIBLE) {
+        if (panel.getVisibility() != View.VISIBLE && ask.getVisibility() != View.VISIBLE) {
             if ((code == KeyEvent.KEYCODE_MENU && help.getVisibility() != View.VISIBLE) || (showing && code == KeyEvent.KEYCODE_DPAD_UP)) {
                 openPanel();
                 return true;
@@ -807,6 +848,11 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
                 case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
                     if (e.getRepeatCount() == 0) toggle();
                     return true;
+                case KeyEvent.KEYCODE_DPAD_DOWN:
+                    if (album == null || shownFile == null) return true;
+                    if (playing) toggle();
+                    onDelete(shownFile);
+                    return true;
                 default:
             }
         }
@@ -817,6 +863,8 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     public void onBackPressed() {
         if (mirroring) {
             airplay.restart();
+        } else if (ask.getVisibility() == View.VISIBLE) {
+            closeAsk();
         } else if (panel.getVisibility() == View.VISIBLE) {
             closePanel();
             if (refreshFolder) {
@@ -826,7 +874,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         } else if (help.getVisibility() == View.VISIBLE) {
             closeHelp();
         } else if (showing) {
-            closeShow();
+            dismiss();
         } else if (browser.dir != null && volume != null && !browser.dir.equals(volume.dir)) {
             openFolder(browser.dir.getParentFile(), browser.dir);
         } else if (browser.dir != null) {
@@ -837,6 +885,50 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         }
     }
 
+    // ---- Löschen ----
+
+    /** Album oder Foto aus dem Speicher des Fernsehers. Fragt immer nach. */
+    @Override
+    public void onDelete(final File f) {
+        final boolean whole = store.owns(f);
+        final String name = whole ? f.getName() : f.getParentFile().getName();
+        int n = whole ? store.photos(name).size() : 1;
+        if (ask.getVisibility() == View.VISIBLE) return;
+        ask.open(whole ? "Album „" + name + "“ löschen?" : "Dieses Foto löschen?",
+                (whole ? (n == 1 ? "1 Foto wird" : n + " Fotos werden") : Photos.name(f) + " wird")
+                        + " vom Fernseher entfernt. Auf dem Handy ändert sich nichts.",
+                getCurrentFocus(), new Runnable() {
+                    @Override public void run() {
+                        if (whole) store.delete(name); else store.delete(f);
+                        deleted(name, store.dir(name).isDirectory());
+                    }
+                });
+        browser.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+    }
+
+    private void closeAsk() {
+        if (ask.getVisibility() != View.VISIBLE) return;
+        browser.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        View back = ask.close();
+        if (!showing && back != null && back.isShown()) back.requestFocus();
+    }
+
+    /** Bringt die Anzeige nach dem Löschen auf den neuen Stand. left: Das Album hat noch Fotos. */
+    private void deleted(String name, boolean left) {
+        closeAsk(); // das Handy kann dasselbe Foto gerade gelöscht haben
+        boolean open = volume != null && store.dir(name).equals(browser.dir);
+        if (!left && open) closeBrowser();
+        if (showing && name.equals(album)) {
+            if (left) sortInBackground(store.photos(name), ++load, false);
+            else closeShow();
+        } else if (open && !showing) {
+            if (!left) goHome();
+            else openFolder(browser.dir, browser.neighbour());
+        } else if (home.getVisibility() == View.VISIBLE) {
+            updateHome();
+        }
+    }
+
     // ---- Nachrichten vom Handy (kommen aus Server-Threads) ----
 
     @Override
@@ -844,6 +936,14 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         ui.post(new Runnable() {
             @Override public void run() {
                 if (mirroring) return;
+                long now = SystemClock.uptimeMillis();
+                boolean same = name.equals(dismissed) && now - lastUpload < 30000;
+                lastUpload = now;
+                if (same) {
+                    if (home.getVisibility() == View.VISIBLE) updateHome();
+                    return;
+                }
+                dismissed = null;
                 if (!showing || !name.equals(album)) open(name);
                 else sortInBackground(store.photos(name), ++load, false);
             }
@@ -851,19 +951,18 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     }
 
     @Override
-    public void onCommand(final String command, final String name) {
+    public void onCommand(final String command, final String name, final String file) {
         ui.post(new Runnable() {
             @Override public void run() {
                 if (mirroring) return;
-                if (command.equals("show")) open(name);
+                if (command.equals("show")) open(name, file == null ? null : store.photo(name, file));
                 else if (command.equals("deleted")) {
-                    if (showing && name.equals(album)) closeShow();
-                    else if (home.getVisibility() == View.VISIBLE) updateHome();
+                    deleted(name, file != null && store.dir(name).isDirectory());
                 } else if (showing) {
                     if (command.equals("next")) move(1);
                     else if (command.equals("prev")) move(-1);
                     else if (command.equals("pause")) toggle();
-                    else if (command.equals("home")) closeShow();
+                    else if (command.equals("home")) dismiss();
                 }
             }
         });

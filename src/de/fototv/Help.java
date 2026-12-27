@@ -32,7 +32,8 @@ final class Help extends LinearLayout {
         "1.  Den QR-Code mit der Kamera des Handys scannen.\n\n"
             + "2.  Auf der Seite Fotos auswählen und senden.\n\n"
             + "3.  Die Diashow startet von selbst. Das Album findest du danach unter „Deine Fotos“.\n\n"
-            + "Alben löschst du auf derselben Seite am Handy.",
+            + "Auf derselben Seite siehst du alle Fotos auf dem Fernseher und den freien Speicher. Dort löschst du Fotos und Alben. "
+            + "Schon vorhandene Fotos überträgt FotoTV nicht noch einmal.",
         "1.  Den Stick in den Fernseher stecken.\n\n"
             + "2.  Auf der Startseite unter „Deine Fotos“ öffnen.\n\n"
             + "3.  Einen Ordner wählen, dann „Diashow starten“ oder ein einzelnes Foto öffnen.\n\n"
@@ -41,6 +42,7 @@ final class Help extends LinearLayout {
             + "Links, rechts:  blättern\n\n"
             + "OK:  anhalten und weiter\n\n"
             + "Hoch:  Einstellungen\n\n"
+            + "Runter:  Foto löschen, nur in Alben auf dem Fernseher\n\n"
             + "Zurück:  Diashow beenden",
         "FotoTV fehlt in der Liste am iPhone: Beide Geräte müssen im selben WLAN sein, FotoTV muss geöffnet sein. "
             + "Ein Gast-WLAN trennt Geräte oft voneinander.\n\n"
@@ -54,6 +56,8 @@ final class Help extends LinearLayout {
     private final ImageView qr;
     private Bitmap code;
     int topic;
+    /** Steht unter dem ersten Thema. */
+    String version = "";
 
     Help(Context c, final Runnable close) {
         super(c);
@@ -109,7 +113,7 @@ final class Help extends LinearLayout {
         topic = n;
         for (int i = 0; i < topics.length; i++) topics[i].setSelected(i == n);
         title.setText(TITLES[n]);
-        text.setText(bold(TEXTS[n]));
+        text.setText(bold(n == ABOUT ? TEXTS[n] + "\n\n" + version : TEXTS[n]));
         qr.setImageBitmap(code);
         qr.setVisibility(n == SEND && code != null ? VISIBLE : GONE);
     }

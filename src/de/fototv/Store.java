@@ -1,5 +1,7 @@
 package de.fototv;
 
+import android.graphics.Bitmap;
+
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
@@ -13,10 +15,13 @@ import java.util.List;
 final class Store {
     private static final long RESERVE = 300L * 1024 * 1024;
     private final File root;
+    /** Vorschaubilder, gleiche Ordner und Namen wie die Fotos. Das System darf sie jederzeit löschen. */
+    private final File thumbs;
     private long counter = System.currentTimeMillis();
 
-    Store(File root) {
+    Store(File root, File thumbs) {
         this.root = root;
+        this.thumbs = thumbs;
         root.mkdirs();
         // Reste abgebrochener Übertragungen entfernen
         for (File album : albums()) {
@@ -53,6 +58,52 @@ final class Store {
         Arrays.sort(files);
         for (File f : files) if (f.isFile() && !f.getName().endsWith(".part")) out.add(f);
         return out;
+    }
+
+    File dir(String album) { return new File(root, clean(album, "Fotos")); }
+
+    boolean owns(File dir) { return root.equals(dir.getParentFile()); }
+
+    static long size(List<File> files) {
+        long sum = 0;
+        for (File f : files) sum += f.length();
+        return sum;
+    }
+
+    /** Sucht das Foto in der Liste, damit kein Name aus dem Album herausführt. */
+    File photo(String album, String file) {
+        for (File f : photos(album)) if (f.getName().equals(file)) return f;
+        return null;
+    }
+
+    /** Gleicher Name und gleiche Größe: Das Foto liegt schon im Album. */
+    static boolean has(List<File> photos, String name, long size) {
+        String n = clean(name, "foto");
+        for (File f : photos) if (f.length() == size && Photos.name(f).equals(n)) return true;
+        return false;
+    }
+
+    /** Vorschaubild als JPEG, null bei unlesbaren Fotos. Nacheinander, sonst reicht der Arbeitsspeicher nicht. */
+    synchronized File thumb(File photo) {
+        File dir = new File(thumbs, photo.getParentFile().getName());
+        File made = new File(dir, photo.getName() + ".jpg");
+        if (made.length() > 0) return made;
+        Bitmap b = photo.isFile() ? Browser.thumb(photo) : null;
+        if (b == null) return null;
+        dir.mkdirs();
+        File part = new File(dir, made.getName() + ".part");
+        try {
+            FileOutputStream out = new FileOutputStream(part);
+            try {
+                b.compress(Bitmap.CompressFormat.JPEG, 80, out);
+            } finally {
+                out.close();
+            }
+            return part.renameTo(made) ? made : null;
+        } catch (IOException e) {
+            part.delete();
+            return null;
+        }
     }
 
     long free() {
@@ -95,9 +146,25 @@ final class Store {
     }
 
     void delete(String album) {
-        File dir = new File(root, clean(album, "Fotos"));
+        File dir = dir(album);
+        empty(dir);
+        dir.delete();
+        File small = new File(thumbs, dir.getName());
+        empty(small);
+        small.delete();
+    }
+
+    private static void empty(File dir) {
         File[] files = dir.listFiles();
         if (files != null) for (File f : files) f.delete();
-        dir.delete();
+    }
+
+    /** Das letzte Foto nimmt das Album mit. */
+    void delete(File photo) {
+        photo.delete();
+        File small = new File(thumbs, photo.getParentFile().getName());
+        new File(small, photo.getName() + ".jpg").delete();
+        small.delete();
+        photo.getParentFile().delete();
     }
 }

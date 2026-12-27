@@ -20,8 +20,20 @@ button,.pick{font:inherit;min-height:44px;border-radius:10px;border:1px solid va
 .pick.off{opacity:.5}
 progress{width:100%;height:10px;margin-top:14px;accent-color:var(--acc)}
 #msg{margin:10px 0 0;color:var(--mut)}#msg.bad{color:var(--bad)}
-.row{display:flex;gap:8px;align-items:center;padding:10px 0;border-top:1px solid var(--line)}
-.row:first-child{border-top:0}.row span{flex:1;min-width:0;overflow-wrap:anywhere}
+.album{border-top:1px solid var(--line);padding:10px 0}.album:first-child{border-top:0;padding-top:0}
+.head{display:flex;gap:12px;align-items:center;width:100%;border:0;padding:0;text-align:left}
+.head img,.head i{width:56px;height:56px;border-radius:8px;object-fit:cover;background:var(--line);flex:none}
+.head span{flex:1;min-width:0;overflow-wrap:anywhere}.head small{display:block}
+.head::after{content:"";width:9px;height:9px;margin:0 4px;border:solid var(--mut);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.head[aria-expanded=true]::after{transform:rotate(-135deg)}
+.act{display:flex;flex-wrap:wrap;gap:8px;margin:12px 0}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}
+.grid button{position:relative;padding:0;border:0;min-height:0;aspect-ratio:1;border-radius:6px;overflow:hidden;background:var(--line);font-size:12px;overflow-wrap:anywhere}
+.grid img{width:100%;height:100%;object-fit:cover;display:block}
+.grid .on{outline:3px solid var(--acc);outline-offset:-3px}
+.grid .on::after{content:"✓";position:absolute;right:4px;bottom:4px;width:24px;height:24px;border-radius:50%;background:var(--acc);color:#fff;font:700 15px/24px sans-serif}
+.space{height:10px;border-radius:5px;background:var(--line);overflow:hidden;margin:10px 0 6px}
+.space div{height:100%;background:var(--acc)}.space.low div{background:var(--bad)}
 .del{color:var(--bad)}
 #remote{display:flex;gap:8px;margin-top:14px;flex-wrap:wrap}#remote button{flex:1}
 small{color:var(--mut);font-size:15px}
@@ -40,9 +52,10 @@ small{color:var(--mut);font-size:15px}
 </div>
 </section>
 <h2>Auf dem Fernseher</h2>
-<section><div id="list"></div><small id="free"></small></section>
+<section><b id="free"></b><div class="space" id="space"><div></div></div><small id="fit"></small></section>
+<section style="margin-top:12px"><div id="list"></div></section>
 </main><script>
-const $=id=>document.getElementById(id);let busy=false,rest=[],restAlbum="";
+const $=id=>document.getElementById(id);let busy=false,rest=[],restAlbum="",state=null,open="",picked=null;
 $("album").value=localStorage.album||"";
 const say=(t,bad)=>{$("msg").textContent=t;$("msg").className=bad?"bad":""};
 function send(file,album,done){return new Promise((ok,no)=>{
@@ -52,8 +65,26 @@ function send(file,album,done){return new Promise((ok,no)=>{
   x.onload=()=>x.status==200?ok():no(new Error(x.responseText||"Fehler "+x.status));
   x.onerror=()=>no(new Error("Der Fernseher antwortet nicht"));
   x.send(file)})}
-async function run(files,album){
-  if(busy||!files.length)return;busy=true;$("files").disabled=true;$("pick").classList.add("off");$("retry").hidden=true;$("bar").hidden=false;
+const size=n=>n<1e9?Math.round(n/1e6)+" MB":(n/1e9).toLocaleString("de",{minimumFractionDigits:1,maximumFractionDigits:1})+" GB";
+const some=n=>n==1?"1 Foto":n+" Fotos",q=encodeURIComponent;
+async function missing(files,album){
+  const body=files.map(f=>f.size+" "+f.name.replace(/\n/g," ")).join("\n");
+  const x=await fetch("/missing?album="+q(album),{method:"POST",body});if(!x.ok)throw 0;
+  return (await x.json()).map(i=>files[i])}
+async function run(all,album){
+  if(busy||!all.length)return;
+  let files=all;
+  // Klappt die Prüfung nicht, wird einfach alles übertragen
+  try{files=await missing(all,album)}catch(e){}
+  const known=all.length-files.length;
+  const skip=known?(known==1?" 1 Foto war schon da.":` ${known} Fotos waren schon da.`):"";
+  if(!files.length){$("files").value="";rest=[];$("retry").hidden=true;$("bar").hidden=true;
+    say(all.length==1?"Das Foto ist schon auf dem Fernseher.":"Diese Fotos sind schon alle auf dem Fernseher.");return}
+  await load();
+  const need=files.reduce((s,f)=>s+f.size,0);
+  if(state&&need>state.free){$("files").value="";
+    say(`Zu wenig Platz: Die Auswahl braucht ${size(need)}, frei sind ${size(state.free)}. Lösche unten Fotos oder wähle weniger aus.`,true);return}
+  busy=true;$("files").disabled=true;$("pick").classList.add("off");$("retry").hidden=true;$("bar").hidden=false;
   const total=files.reduce((s,f)=>s+f.size,0)||1;let sent=0,i=0,err=null;
   for(;i<files.length&&!err;i++){
     say(`Foto ${i+1} von ${files.length} wird übertragen …`);
@@ -65,26 +96,72 @@ async function run(files,album){
   }
   busy=false;$("files").disabled=false;$("pick").classList.remove("off");$("files").value="";
   if(err){rest=files.slice(i);restAlbum=album;$("retry").hidden=false;say(`${i} von ${files.length} übertragen. ${err.message}.`,true)}
-  else{rest=[];$("bar").hidden=true;say(files.length==1?"1 Foto übertragen.":`${files.length} Fotos übertragen.`)}
+  else{rest=[];$("bar").hidden=true;say(some(files.length)+" übertragen."+skip)}
   load();
 }
 $("files").onchange=e=>{const a=$("album").value.trim()||"Fotos";localStorage.album=$("album").value.trim();run([...e.target.files],a)};
 $("retry").onclick=()=>run(rest,restAlbum);
 const post=u=>fetch(u,{method:"POST"}).catch(()=>say("Der Fernseher antwortet nicht.",true)).then(()=>setTimeout(load,300));
 document.querySelectorAll("[data-do]").forEach(b=>b.onclick=()=>post("/tv?do="+b.dataset.do));
+const el=(t,c,x)=>{const e=document.createElement(t);if(c)e.className=c;if(x!=null)e.textContent=x;return e};
+const btn=(x,f,c)=>{const b=el("button",c,x);b.type="button";b.onclick=f;return b};
+/* Löschen braucht zwei Tipper */
+const sure=(x,f)=>{const b=btn(x,()=>{
+  if(b.dataset.sure){delete b.dataset.sure;f()}
+  else{const old=b.textContent;b.dataset.sure=1;b.textContent="Wirklich löschen?";setTimeout(()=>{if(b.dataset.sure){delete b.dataset.sure;b.textContent=old}},4000)}
+},"del");return b};
+const thumb=(a,f)=>{const i=el("img");i.loading="lazy";i.alt="";i.src=`/thumb?album=${q(a)}&file=${q(f)}`;return i};
+let drawn="";
 async function load(){
   let s;try{s=await(await fetch("/status")).json()}catch(e){return}
+  state=s;
   $("remote").hidden=!s.showing;
-  $("free").textContent=`Noch ${(s.free/1e9).toLocaleString("de",{maximumFractionDigits:1})} GB frei`;
-  const l=$("list");l.textContent="";
-  if(!s.albums.length){l.textContent="Noch keine Fotos."}
-  for(const a of s.albums){
-    const r=document.createElement("div");r.className="row";
-    const n=document.createElement("span");n.textContent=`${a.name} (${a.count})`;
-    const p=document.createElement("button");p.textContent="Zeigen";p.onclick=()=>post("/tv?do=show&album="+encodeURIComponent(a.name));
-    const d=document.createElement("button");d.textContent="Löschen";d.className="del";
-    d.onclick=()=>{if(d.dataset.sure)post("/delete?album="+encodeURIComponent(a.name));else{d.dataset.sure=1;d.textContent="Wirklich?";setTimeout(()=>{delete d.dataset.sure;d.textContent="Löschen"},3000)}};
-    r.append(n,p,d);l.append(r)}
+  const used=s.albums.reduce((n,a)=>n+a.size,0),count=s.albums.reduce((n,a)=>n+a.count,0);
+  $("free").textContent=s.free?`Noch ${size(s.free)} frei`:"Der Speicher ist voll";
+  $("space").className="space"+(s.free<3e8?" low":"");
+  $("space").firstChild.style.width=100*used/((used+s.free)||1)+"%";
+  $("fit").textContent=(count?`${some(count)} belegen ${size(used)}. `:"")+(count&&s.free?`Platz für etwa ${Math.floor(s.free/(used/count)).toLocaleString("de")} weitere.`:"");
+  // Nur bei Änderungen neu zeichnen, sonst springt die Seite beim Ansehen
+  const key=JSON.stringify(s.albums);if(key==drawn)return;drawn=key;
+  if(!s.albums.some(a=>a.name==open)){open="";picked=null}
+  const l=$("list");l.textContent=s.albums.length?"":"Noch keine Fotos.";
+  for(const a of s.albums)l.append(album(a));
 }
-load();setInterval(()=>{if(!busy&&!document.hidden&&!document.querySelector("[data-sure]"))load()},5000);
+function album(a){
+  const box=el("div","album"),head=btn("",()=>{open=open==a.name?"":a.name;picked=null;drawn="";load()},"head");
+  head.setAttribute("aria-expanded",open==a.name);
+  const n=el("span",null,a.name);n.append(el("small",null,`${some(a.count)}, ${size(a.size)}`));
+  const pic=el("i");head.append(pic,n);box.append(head);
+  fetch("/photos?album="+q(a.name)).then(r=>r.json()).then(list=>{
+    if(list.length){const i=thumb(a.name,list[0].file);i.onerror=()=>i.replaceWith(pic);pic.replaceWith(i)}
+    if(open==a.name)box.append(...photos(a,list))}).catch(()=>{drawn=""});
+  return box}
+function photos(a,list){
+  const act=el("div","act"),grid=el("div","grid");
+  const redraw=()=>{
+    act.textContent="";
+    if(picked){
+      const n=picked.size;
+      if(n)act.append(sure(some(n)+" löschen",async()=>{
+        const files=[...picked];picked=null;
+        for(const f of files)await fetch(`/delete?album=${q(a.name)}&file=${q(f)}`,{method:"POST"}).catch(()=>{});
+        drawn="";load()}));
+      else act.append(el("small",null,"Fotos zum Löschen antippen"));
+      act.append(btn("Abbrechen",()=>{picked=null;redraw()}));
+    }else act.append(
+      btn("Diashow",()=>post("/tv?do=show&album="+q(a.name))),
+      btn("Fotos hinzufügen",()=>{if(busy)return;$("album").value=a.name;$("files").click()}),
+      btn("Auswählen",()=>{picked=new Set();redraw()}),
+      sure("Album löschen",()=>post("/delete?album="+q(a.name))));
+    [...grid.children].forEach(b=>b.classList.toggle("on",!!picked&&picked.has(b.dataset.file)));
+  };
+  for(const p of list){
+    const b=btn("",()=>{
+      if(!picked)return post(`/tv?do=show&album=${q(a.name)}&file=${q(p.file)}`);
+      picked.has(p.file)?picked.delete(p.file):picked.add(p.file);redraw()});
+    b.dataset.file=p.file;b.setAttribute("aria-label",p.name);
+    const i=thumb(a.name,p.file);i.onerror=()=>{b.textContent=p.name};b.append(i);grid.append(b)}
+  redraw();
+  return[act,grid]}
+load();setInterval(()=>{if(!document.hidden&&!picked&&!document.querySelector("[data-sure]"))load()},5000);
 </script></body></html>

@@ -2,6 +2,7 @@ package de.fototv;
 
 import java.io.BufferedInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.DataInputStream;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -11,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.net.URLDecoder;
+import java.nio.file.Files;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
@@ -22,7 +24,8 @@ import java.util.concurrent.Executors;
 final class Server {
     interface Listener {
         void onPhoto(String album);
-        void onCommand(String command, String album);
+        /** file ist der Dateiname eines Fotos im Album oder null. */
+        void onCommand(String command, String album, String file);
         String nowShowing();
     }
 
@@ -142,7 +145,13 @@ final class Server {
             if (path.equals("/")) reply(out, 200, "text/html; charset=utf-8", page);
             else if (path.equals("/protokoll")) reply(out, 200, "text/plain; charset=utf-8", Trace.full().getBytes("UTF-8"));
             else if (path.equals("/status")) reply(out, 200, "application/json", status().getBytes("UTF-8"));
-            else reply(out, 404, "text/plain", new byte[0]);
+            else if (path.equals("/photos")) reply(out, 200, "application/json", photos(q.get("album")).getBytes("UTF-8"));
+            else if (path.equals("/thumb")) {
+                File photo = store.photo(q.get("album"), q.get("file"));
+                File small = photo == null ? null : store.thumb(photo);
+                if (small == null) reply(out, 404, "text/plain", new byte[0]);
+                else reply(out, 200, "image/jpeg", "max-age=86400", Files.readAllBytes(small.toPath()));
+            } else reply(out, 404, "text/plain", new byte[0]);
             return;
         }
         if (!first[0].equals("POST")) {
@@ -175,16 +184,59 @@ final class Server {
             store.save(album, q.get("name"), in, length);
             listener.onPhoto(album);
             reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
+        } else if (path.equals("/missing")) {
+            reply(out, 200, "application/json", missing(album, in, head.get("content-length")).getBytes("UTF-8"));
         } else if (path.equals("/delete")) {
-            store.delete(album);
-            listener.onCommand("deleted", album);
+            String file = q.get("file");
+            if (file == null) {
+                store.delete(album);
+            } else {
+                File photo = store.photo(album, file);
+                if (photo != null) store.delete(photo);
+            }
+            listener.onCommand("deleted", album, file);
             reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
         } else if (path.equals("/tv")) {
-            listener.onCommand(String.valueOf(q.get("do")), album);
+            listener.onCommand(String.valueOf(q.get("do")), album, q.get("file"));
             reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
         } else {
             reply(out, 404, "text/plain", new byte[0]);
         }
+    }
+
+    /** Das Handy schickt je Zeile Größe und Name und bekommt die Nummern der Fotos, die noch fehlen. */
+    private String missing(String album, InputStream in, String length) throws IOException {
+        int left;
+        try {
+            left = Integer.parseInt(length);
+        } catch (NumberFormatException e) {
+            throw new IOException("Dateigröße fehlt");
+        }
+        if (left < 0 || left > 4 * 1024 * 1024) throw new IOException("Anfrage zu lang");
+        byte[] body = new byte[left];
+        new DataInputStream(in).readFully(body);
+        List<File> have = store.photos(album);
+        StringBuilder b = new StringBuilder("[");
+        String[] lines = new String(body, "UTF-8").split("\n");
+        for (int i = 0; i < lines.length; i++) {
+            int gap = lines[i].indexOf(' ');
+            boolean known;
+            try {
+                known = gap > 0 && Store.has(have, lines[i].substring(gap + 1), Long.parseLong(lines[i].substring(0, gap)));
+            } catch (NumberFormatException e) {
+                known = false;
+            }
+            if (!known) b.append(b.length() > 1 ? "," : "").append(i);
+        }
+        return b.append(']').toString();
+    }
+
+    private String photos(String album) {
+        StringBuilder b = new StringBuilder("[");
+        for (File f : store.photos(album))
+            b.append(b.length() > 1 ? "," : "").append("{\"file\":").append(json(f.getName()))
+                    .append(",\"name\":").append(json(Photos.name(f))).append(",\"size\":").append(f.length()).append('}');
+        return b.append(']').toString();
     }
 
     private String status() {
@@ -194,8 +246,10 @@ final class Server {
         List<File> albums = store.albums();
         for (int i = 0; i < albums.size(); i++) {
             String name = albums.get(i).getName();
+            List<File> photos = store.photos(name);
             if (i > 0) b.append(',');
-            b.append("{\"name\":").append(json(name)).append(",\"count\":").append(store.photos(name).size()).append('}');
+            b.append("{\"name\":").append(json(name)).append(",\"count\":").append(photos.size())
+                    .append(",\"size\":").append(Store.size(photos)).append('}');
         }
         return b.append("]}").toString();
     }
@@ -205,8 +259,12 @@ final class Server {
     }
 
     private static void reply(OutputStream out, int code, String type, byte[] body) throws IOException {
+        reply(out, code, type, "no-store", body);
+    }
+
+    private static void reply(OutputStream out, int code, String type, String cache, byte[] body) throws IOException {
         String h = "HTTP/1.1 " + code + (code == 200 ? " OK" : " Error") + "\r\nContent-Type: " + type
-                + "\r\nContent-Length: " + body.length + "\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n";
+                + "\r\nContent-Length: " + body.length + "\r\nCache-Control: " + cache + "\r\nConnection: close\r\n\r\n";
         out.write(h.getBytes("UTF-8"));
         out.write(body);
         out.flush();

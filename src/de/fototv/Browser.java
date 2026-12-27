@@ -2,6 +2,7 @@ package de.fototv;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.ImageDecoder;
 import android.os.Handler;
@@ -28,13 +29,15 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
-/** Ordneransicht des USB-Sticks: erst Ordner, dann Fotos als Kacheln. */
+/** Inhalt eines Albums oder USB-Sticks: erst Ordner, dann Fotos als Kacheln. */
 final class Browser extends LinearLayout {
     interface Listener {
         void onFolder(File dir);
         void onPhoto(List<File> photos, int index);
         void onPlay(File dir);
         void onSettings();
+        /** Album oder einzelnes Foto, nur im Speicher des Fernsehers. */
+        void onDelete(File f);
     }
 
     private static final int COLUMNS = 5;
@@ -43,15 +46,17 @@ final class Browser extends LinearLayout {
     private final LruCache<File, Bitmap> cache = new LruCache<File, Bitmap>(48 * 1024 * 1024) {
         @Override protected int sizeOf(File f, Bitmap b) { return b.getByteCount(); }
     };
-    private final TextView title, info, play;
+    private final Store store;
+    private final TextView title, info, play, delete;
     final GridView grid;
     private final Tiles tiles = new Tiles();
     private List<File> folders = new ArrayList<File>();
     private List<File> photos = new ArrayList<File>();
     File dir;
 
-    Browser(Context c, final Listener listener) {
+    Browser(Context c, Store store, final Listener listener) {
         super(c);
+        this.store = store;
         setOrientation(VERTICAL);
         setBackgroundColor(Ui.BG);
         setPadding(Ui.dp(c, 40), Ui.dp(c, 28), Ui.dp(c, 40), 0);
@@ -73,6 +78,11 @@ final class Browser extends LinearLayout {
             @Override public void onClick(View v) { if (dir != null) listener.onPlay(dir); }
         });
         head.addView(play, Ui.wrap(c, 12));
+        delete = Ui.button(c, "Album löschen");
+        delete.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { if (dir != null) listener.onDelete(dir); }
+        });
+        head.addView(delete, Ui.wrap(c, 12));
         TextView options = Ui.button(c, "Einstellungen");
         options.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) { listener.onSettings(); }
@@ -95,8 +105,17 @@ final class Browser extends LinearLayout {
                 else listener.onPhoto(photos, i - folders.size());
             }
         });
+        grid.setOnItemLongClickListener(new AdapterView.OnItemLongClickListener() {
+            @Override public boolean onItemLongClick(AdapterView<?> p, View v, int i, long id) {
+                if (!stored()) return false;
+                listener.onDelete(photos.get(i));
+                return true;
+            }
+        });
         addView(grid, new LayoutParams(-1, 0, 1));
     }
+
+    private boolean stored() { return dir != null && store.owns(dir); }
 
     void loading(String name, File dir) {
         this.dir = dir;
@@ -106,6 +125,7 @@ final class Browser extends LinearLayout {
         photos = new ArrayList<File>();
         tiles.notifyDataSetChanged();
         play.setVisibility(INVISIBLE);
+        delete.setVisibility(GONE);
     }
 
     void progress(int done, int total) {
@@ -118,7 +138,9 @@ final class Browser extends LinearLayout {
         tiles.notifyDataSetChanged();
         String f = folders.size() == 1 ? "1 Ordner" : folders.size() + " Ordner";
         String p = photos.size() == 1 ? "1 Foto" : photos.size() + " Fotos";
-        if (folders.isEmpty() && photos.isEmpty()) info.setText("Hier sind keine Fotos.");
+        delete.setVisibility(stored() && !photos.isEmpty() ? VISIBLE : GONE);
+        if (stored() && !photos.isEmpty()) info.setText(p + ", " + Ui.bytes(Store.size(photos)) + ". Ein Foto löschen: OK gedrückt halten.");
+        else if (folders.isEmpty() && photos.isEmpty()) info.setText("Hier sind keine Fotos.");
         else if (folders.isEmpty()) info.setText(p);
         else info.setText(photos.isEmpty() ? f : f + ", " + p);
         play.setVisibility(folders.isEmpty() && photos.isEmpty() ? INVISIBLE : VISIBLE);
@@ -131,8 +153,18 @@ final class Browser extends LinearLayout {
         focus();
     }
 
+    /** Nach dem Löschen bleibt die Auswahl an derselben Stelle. */
+    File neighbour() {
+        int i = grid.getSelectedItemPosition() - folders.size();
+        for (int k = i + 1; k < photos.size(); k++) if (photos.get(k).isFile()) return photos.get(k);
+        for (int k = Math.min(i, photos.size() - 1); k >= 0; k--) if (photos.get(k).isFile()) return photos.get(k);
+        return null;
+    }
+
     void focus() {
-        if (tiles.getCount() > 0) grid.requestFocus();
+        // Im Album genügt ein zweites OK für die Diashow
+        if (stored() && grid.getSelectedItemPosition() <= 0 && play.getVisibility() == VISIBLE) play.requestFocus();
+        else if (tiles.getCount() > 0) grid.requestFocus();
         else play.requestFocus();
     }
 
@@ -187,7 +219,13 @@ final class Browser extends LinearLayout {
             @Override public void run() {
                 if (view.getTag() != f) return; // Kachel ist schon weitergescrollt
                 File photo = folder ? Photos.cover(f, 3) : f;
-                final Bitmap made = photo == null ? null : thumb(photo);
+                final Bitmap made;
+                if (photo != null && store.owns(photo.getParentFile())) {
+                    File small = store.thumb(photo);
+                    made = small == null ? null : BitmapFactory.decodeFile(small.getPath());
+                } else {
+                    made = photo == null ? null : thumb(photo);
+                }
                 if (made == null) return;
                 ui.post(new Runnable() {
                     @Override public void run() {

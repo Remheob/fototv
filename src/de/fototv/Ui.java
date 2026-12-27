@@ -16,6 +16,10 @@ final class Ui {
     static final int BG = 0xFF14181F, CARD = 0xFF22304A, FOCUS = 0xFF0B63CE, MUTED = 0xFFB8C0CC,
             SUN = 0xFFF5A623, OK = 0xFF7BD88F;
 
+    static String bytes(long n) {
+        return n < 1000000000L ? Math.round(n / 1e6) + " MB" : String.format(java.util.Locale.GERMANY, "%.1f GB", n / 1e9);
+    }
+
     static int dp(Context c, int v) { return Math.round(v * c.getResources().getDisplayMetrics().density); }
 
     static TextView text(Context c, String s, int sp, int color) {

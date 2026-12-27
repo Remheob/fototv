@@ -8,6 +8,10 @@ Android-TV-App (ab Android 9). Sie zeigt Fotos vom Handy, vom USB-Stick oder dir
 
 **Fotos hochladen:** FotoTV öffnen, QR-Code mit dem Handy scannen, Fotos auswählen.
 
+**Was liegt auf dem Fernseher?** Die Handy-Seite zeigt alle Alben und Fotos und den freien Speicher. Fotos lassen sich dort einzeln löschen. Bereits vorhandene Fotos überträgt FotoTV nicht noch einmal.
+
+**Update:** Gibt es eine neue Version, erscheint auf der Startseite „Update auf …“. FotoTV fragt dafür bei jedem Start `version.txt` in diesem Repo ab.
+
 **Vom USB-Stick:** Stick einstecken, in FotoTV auswählen, „Diashow starten".
 
 **Einstellungen:** Während der Diashow auf der Fernbedienung nach oben drücken.
@@ -16,7 +20,8 @@ Android-TV-App (ab Android 9). Sie zeigt Fotos vom Handy, vom USB-Stick oder dir
 
 1. `NDK=… native/build.sh` baut die AirPlay-Bibliothek. Fertige Fassungen liegen in `native/lib`.
 2. `KEY=… ./build.sh` baut `out/fototv.apk`. Die nötigen Pakete stehen im Skript. Für Updates einer installierten App braucht es denselben Schlüssel, er liegt nicht im Repo.
-3. Tests: `mvn test` in `test`, Empfangstest in `native/test`.
+3. Neue Version: Nummer und Name in `version.txt` erhöhen und zusammen mit `tv.apk` veröffentlichen.
+4. Tests: `mvn test` in `test`, Empfangstest in `native/test`.
 
 ## Lizenz
 

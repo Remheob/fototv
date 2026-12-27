@@ -1,6 +1,7 @@
 package de.fototv;
 
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.drawable.GradientDrawable;
@@ -14,6 +15,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.TextView;
 
 import java.io.File;
@@ -28,6 +30,7 @@ final class Home extends LinearLayout {
         void onAlbum(String name);
         void onSettings();
         void onHelp(int topic);
+        void onUpdate();
     }
 
     private final Listener listener;
@@ -40,6 +43,8 @@ final class Home extends LinearLayout {
     private final View live;
     private final TextView liveState, address, stickText, stickState, empty;
     private final ImageView qr;
+    private final TextView used, free, update;
+    private final ProgressBar bar;
     private final LinearLayout tiles;
     private Usb.Volume stick;
     private String state = "";
@@ -64,10 +69,18 @@ final class Home extends LinearLayout {
         LinearLayout names = new LinearLayout(c);
         names.setOrientation(VERTICAL);
         names.addView(Ui.title(c, "FotoTV", 26));
-        names.addView(Ui.text(c, "Deine Fotos groß auf dem Fernseher. Drei Wege dorthin:", 17, Ui.MUTED));
+        TextView sub = Ui.text(c, "Drei Wege, deine Fotos groß zu sehen:", 17, Ui.MUTED);
+        sub.setSingleLine();
+        names.addView(sub);
         LayoutParams np = new LayoutParams(0, -2, 1);
         np.leftMargin = dp(16);
         head.addView(names, np);
+        update = Ui.button(c, "");
+        update.setVisibility(GONE);
+        update.setOnClickListener(new OnClickListener() {
+            @Override public void onClick(View v) { listener.onUpdate(); }
+        });
+        head.addView(update, Ui.wrap(c, 12));
         TextView options = Ui.button(c, "Einstellungen");
         options.setOnClickListener(new OnClickListener() {
             @Override public void onClick(View v) { listener.onSettings(); }
@@ -129,8 +142,20 @@ final class Home extends LinearLayout {
         ways.addView(u, new LayoutParams(0, dp(244), 10));
         addView(ways);
 
-        TextView yours = Ui.title(c, "Deine Fotos", 20);
-        yours.setPadding(dp(48), dp(18), 0, 0);
+        LinearLayout yours = new LinearLayout(c);
+        yours.setGravity(Gravity.CENTER_VERTICAL);
+        yours.setPadding(dp(48), dp(18), dp(48), 0);
+        yours.addView(Ui.title(c, "Deine Fotos", 20), new LayoutParams(0, -2, 1));
+        used = Ui.text(c, "", 15, Ui.MUTED);
+        yours.addView(used);
+        bar = new ProgressBar(c, null, android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(1000);
+        bar.setProgressBackgroundTintList(ColorStateList.valueOf(0xFF8FA3C7));
+        LayoutParams bar1 = new LayoutParams(dp(150), dp(16));
+        bar1.setMargins(dp(14), 0, dp(14), 0);
+        yours.addView(bar, bar1);
+        free = Ui.title(c, "", 15);
+        yours.addView(free);
         addView(yours);
         empty = Ui.text(c, "Hier erscheinen deine Alben und dein USB-Stick, sobald es etwas zu zeigen gibt.", 16, Ui.MUTED);
         empty.setPadding(dp(48), dp(10), dp(48), 0);
@@ -212,6 +237,7 @@ final class Home extends LinearLayout {
     /** Baut die Kacheln nur neu, wenn sich etwas geändert hat. */
     void update(List<Usb.Volume> sticks, boolean unreadable, boolean allowed) {
         List<File> albums = store.albums();
+        storage(albums);
         StringBuilder key = new StringBuilder().append(unreadable).append(allowed);
         for (Usb.Volume v : sticks) key.append('\n').append(v.name).append(v.dir);
         for (File a : albums) key.append('\n').append(a.getName()).append(store.photos(a.getName()).size());
@@ -245,6 +271,30 @@ final class Home extends LinearLayout {
         }
         empty.setVisibility(tiles.getChildCount() == 0 ? VISIBLE : GONE);
         if (inTiles || findFocus() == null) focus();
+    }
+
+    /** Der Balken teilt den Platz, den FotoTV nutzen kann, in belegt und frei. */
+    private void storage(List<File> albums) {
+        int count = 0;
+        long size = 0;
+        for (File a : albums) {
+            List<File> photos = store.photos(a.getName());
+            count += photos.size();
+            size += Store.size(photos);
+        }
+        long left = store.free();
+        boolean low = left < 300000000L;
+        used.setText(count == 0 ? "Speicher für Fotos" : (count == 1 ? "1 Foto" : count + " Fotos") + " gespeichert, " + Ui.bytes(size));
+        free.setText(left == 0 ? "Speicher voll" : "Noch " + Ui.bytes(left) + " frei");
+        free.setTextColor(low ? Ui.SUN : Color.WHITE);
+        bar.setProgressTintList(ColorStateList.valueOf(low ? Ui.SUN : 0xFF5AA2FF));
+        bar.setProgress(size + left == 0 ? 0 : (int) (1000 * size / (size + left)));
+    }
+
+    /** text ist null, wenn es keine neuere Version gibt. */
+    void update(String text) {
+        update.setText(text);
+        update.setVisibility(text == null ? GONE : VISIBLE);
     }
 
     /** Wählt die zuletzt benutzte Kachel, sonst die erste, ohne Fotos den ersten Weg. */

@@ -29,6 +29,7 @@ public class AppTest {
         @Override int port() { return 0; }
         static List<Usb.Volume> sticks = new ArrayList<>();
         @Override List<Usb.Volume> volumes() { return sticks; }
+        @Override void checkUpdate() { }
         @Override String ip() { return "192.168.178.26"; }
         @Override public android.content.res.AssetManager getAssets() { return super.getAssets(); }
     }
@@ -252,5 +253,93 @@ public class AppTest {
         assertFalse(Video.key(new byte[]{0, 0, 0, 1, 0x41, 1, 2, 3}, false));
         assertTrue(Video.key(new byte[]{0, 0, 0, 1, 0x40, 1, 2}, true));
         assertFalse(Video.key(new byte[]{0, 0, 0, 1, 0x02, 1, 2}, true));
+    }
+
+    String get(String path) throws Exception {
+        HttpURLConnection u = (HttpURLConnection) new URL("http://127.0.0.1:" + a.server.port() + path).openConnection();
+        if (u.getResponseCode() != 200) return "" + u.getResponseCode();
+        try (InputStream in = u.getInputStream()) { return new String(in.readAllBytes(), "UTF-8"); }
+    }
+
+    String ask(String album, String body) throws Exception {
+        HttpURLConnection u = (HttpURLConnection) new URL("http://127.0.0.1:" + a.server.port() + "/missing?album=" + album).openConnection();
+        u.setRequestMethod("POST");
+        u.setDoOutput(true);
+        u.getOutputStream().write(body.getBytes("UTF-8"));
+        try (InputStream in = u.getInputStream()) { return new String(in.readAllBytes(), "UTF-8"); }
+    }
+
+    @Test public void speicher() throws Exception {
+        byte[] noise = Files.readAllBytes(Paths.get("/tmp/web/a.jpg")), rot = Files.readAllBytes(Paths.get("/tmp/web/rot.jpg"));
+        for (int i = 1; i < 5; i++) assertEquals(200, post("/upload?album=Ostsee&name=IMG_" + i + ".jpg", i % 2 == 0 ? noise : rot));
+        until(() -> a.photos.size() == 4);
+
+        // Was schon da ist, muss nicht noch einmal übertragen werden
+        assertEquals("[1,2]", ask("Ostsee", rot.length + " IMG_1.jpg\n" + (rot.length + 1) + " IMG_1.jpg\n" + noise.length + " IMG_9.jpg\n" + noise.length + " IMG_2.jpg"));
+        assertEquals("[0]", ask("Anderes", rot.length + " IMG_1.jpg"));
+        assertTrue(get("/status"), get("/status").contains("\"count\":4,\"size\":" + 2 * (rot.length + noise.length)));
+        String file = a.store.photos("Ostsee").get(1).getName();
+        assertTrue(get("/photos?album=Ostsee").contains("\"file\":\"" + file + "\",\"name\":\"IMG_2.jpg\""));
+        assertNotEquals("404", get("/thumb?album=Ostsee&file=" + file));
+        assertEquals("404", get("/thumb?album=Ostsee&file=../../shared_prefs/diashow.xml"));
+
+        // Beendete Diashow bleibt beendet, auch wenn weitere Fotos ankommen
+        a.onBackPressed();
+        assertEquals(200, post("/upload?album=Ostsee&name=IMG_5.jpg", rot));
+        wait(1);
+        assertFalse(a.showing);
+
+        // Album ansehen statt sofort Diashow
+        a.onAlbum("Ostsee");
+        until(() -> a.browser.grid.getAdapter().getCount() == 5);
+        c.visible();
+        for (int i = 0; i < 40; i++) { Thread.sleep(25); wait(0); }
+        shot("tv-album.png");
+        assertEquals("Diashow starten", ((android.widget.TextView) a.browser.findFocus()).getText().toString());
+
+        // Nachfragen, Behalten ist vorgewählt
+        a.onDelete((File) a.browser.grid.getAdapter().getItem(0));
+        assertTrue("Behalten ist vorgewählt", a.ask.no.isFocused());
+        a.onBackPressed();
+        assertFalse(a.ask.isShown());
+        assertNotNull(a.browser.dir);
+        a.onDelete((File) a.browser.grid.getAdapter().getItem(0));
+        assertTrue(a.ask.no.performClick());
+        wait(0);
+        assertEquals(5, a.store.photos("Ostsee").size());
+        a.onDelete((File) a.browser.grid.getAdapter().getItem(0));
+        assertTrue(a.ask.yes.performClick());
+        until(() -> a.browser.grid.getAdapter().getCount() == 4);
+
+        // In der Diashow löschen: Sie läuft an derselben Stelle weiter
+        a.onPhoto(new ArrayList<>(a.store.photos("Ostsee")), 1);
+        until(() -> a.slides.current() != null);
+        File gone = a.photos.get(1), next = a.photos.get(2);
+        key(KeyEvent.KEYCODE_DPAD_DOWN);
+        assertFalse(a.playing);
+        a.ask.yes.performClick();
+        until(() -> a.photos.size() == 3);
+        assertFalse(gone.exists());
+        assertEquals(next, a.photos.get(a.index));
+
+        // Vom Handy: ein bestimmtes Foto zeigen, dann einzeln und ganz löschen
+        String last = a.store.photos("Ostsee").get(2).getName();
+        assertEquals(200, post("/tv?do=show&album=Ostsee&file=" + last, new byte[0]));
+        until(() -> a.photos.size() == 3 && a.photos.get(a.index).getName().equals(last));
+        a.onBackPressed();
+        until(() -> a.browser.grid.getAdapter().getCount() == 3);
+        assertEquals(200, post("/delete?album=Ostsee&file=" + last, new byte[0]));
+        until(() -> a.browser.grid.getAdapter().getCount() == 2);
+        assertEquals(200, post("/delete?album=Ostsee", new byte[0]));
+        until(() -> a.browser.dir == null);
+        assertTrue(a.home.isShown());
+        assertTrue(a.store.albums().isEmpty());
+    }
+
+    @Test public void version() {
+        assertEquals("1.6", Update.newer("7 1.6", 6));
+        assertNull(Update.newer("6 1.5", 6));
+        assertNull(Update.newer("<html>", 6));
+        assertNull(Update.newer(null, 6));
     }
 }
