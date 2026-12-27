@@ -43,7 +43,7 @@ final class Home extends LinearLayout {
     private final View live;
     private final TextView liveState, address, stickText, stickState, empty;
     private final ImageView qr;
-    private final TextView used, free, update;
+    private final TextView pick, used, free, update;
     private final ProgressBar bar;
     private final LinearLayout tiles;
     private Usb.Volume stick;
@@ -102,7 +102,11 @@ final class Home extends LinearLayout {
         a.addView(Ui.text(c, "Der Fernseher zeigt, was du auf dem iPhone siehst. Ohne Hochladen.", 15, Ui.MUTED));
         a.addView(step("1", "Kontrollzentrum öffnen"), gap(10));
         a.addView(step("2", "Bildschirm\u00ADsynchronisierung"), gap(4));
-        a.addView(step("3", AirPlay.NAME + " wählen"), gap(4));
+        View third = step("3", "");
+        pick = (TextView) ((LinearLayout) third).getChildAt(1);
+        pick.setSingleLine();
+        pick.setEllipsize(TextUtils.TruncateAt.END);
+        a.addView(third, gap(4));
         liveState = state(a, "Startet …");
         click(a, new Runnable() { @Override public void run() { listener.onHelp(Help.LIVE); } });
         live = a;
@@ -221,9 +225,12 @@ final class Home extends LinearLayout {
         Ui.grow(v, 1.03f);
     }
 
-    void live(boolean ok) {
-        liveState.setText(ok ? "Bereit" : "Auf diesem Fernseher nicht verfügbar");
-        liveState.setTextColor(ok ? Ui.OK : Ui.MUTED);
+    void name(String tv) { pick.setText(tv + " wählen"); }
+
+    /** problem ist null, wenn der Empfang bereit ist. */
+    void live(String problem) {
+        liveState.setText(problem == null ? "Bereit" : problem);
+        liveState.setTextColor(problem == null ? Ui.OK : Ui.SUN);
     }
 
     /** code ist null, wenn der Fernseher nicht erreichbar ist. Dann erklärt text, warum. */

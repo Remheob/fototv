@@ -15,6 +15,7 @@ import android.util.Log;
 import android.view.Surface;
 
 import java.io.File;
+import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.ArrayList;
 import java.util.List;
@@ -30,15 +31,19 @@ import io.github.jqssun.airplay.bridge.NativeBridge;
  * Die öffentlichen on-Methoden ruft der native Teil aus eigenen Threads auf.
  */
 public class AirPlay {
-    static final String NAME = "FotoTV";
+    /** Unter diesem Namen steht der Fernseher am iPhone, solange auf der Handy-Seite kein anderer eingetragen ist. */
+    private static final String NAME = "FotoTV";
     private static final String TAG = "FotoTV";
-    private static final int PORT = 7000;
+    /** Ist der übliche Anschluss belegt, etwa durch eine andere AirPlay-App, geht auch ein anderer. Das iPhone erfährt ihn übers Netz. */
+    private static final int PORT = 7000, PORTS = 10;
+    private static final int[] RETRY_MS = {3000, 10000, 30000, 60000};
 
     /** Läuft im UI-Thread. */
     interface Listener {
         void onMirror(boolean on);
         void onMirrorSize(int w, int h);
-        void onReady(boolean ok);
+        /** problem ist null, wenn der Empfang bereit ist. */
+        void onReady(String problem);
     }
 
     private final Context context;
@@ -53,7 +58,7 @@ public class AirPlay {
     private volatile float volume;
     private int connections;
     private long connectedAt;
-    private boolean mirroring;
+    private volatile boolean mirroring;
     private final boolean panel4k;
     /** Dem iPhone wird 4K in H.265 angeboten. */
     private volatile boolean uhd;
@@ -65,11 +70,43 @@ public class AirPlay {
         prefs = c.getSharedPreferences("airplay", Context.MODE_PRIVATE);
     }
 
+    String name() { return prefs.getString("name", NAME); }
+
+    /** Ein leerer Name stellt den üblichen wieder her. */
+    void rename(String s) {
+        String n = Store.clean(s, NAME);
+        // Netznamen dürfen 63 Bytes lang sein, 13 davon braucht die Adresse des Geräts
+        while (n.getBytes(StandardCharsets.UTF_8).length > 48) n = n.substring(0, n.length() - 1);
+        n = n.trim();
+        if (n.equals(name())) return;
+        prefs.edit().putString("name", n).apply();
+        if (wanted) restart();
+    }
+
     void setSurface(final Surface s) { video.setSurface(s); }
 
-    void start() { run(new Runnable() { @Override public void run() { open(); } }); }
+    private volatile boolean wanted;
+    private int failures;
+    private final Runnable retry = new Runnable() { @Override public void run() { if (wanted && !mirroring) restart(); } };
 
-    void stop() { run(new Runnable() { @Override public void run() { close(); } }); }
+    void start() {
+        wanted = true;
+        run(new Runnable() { @Override public void run() { open(); } });
+    }
+
+    /** Von Hand neu versuchen, auch nach Abstürzen. */
+    void again() {
+        if (handle != 0 && failures == 0) return;
+        prefs.edit().remove("attempts" + version()).apply();
+        failures = 0;
+        restart();
+    }
+
+    void stop() {
+        wanted = false;
+        ui.removeCallbacks(retry);
+        run(new Runnable() { @Override public void run() { close(); } });
+    }
 
     /** Trennt das iPhone und wartet auf die nächste Verbindung. */
     void restart() {
@@ -93,13 +130,26 @@ public class AirPlay {
         worker.execute(new Runnable() {
             @Override public void run() {
                 // UnsatisfiedLinkError: Prozessor ohne passende Bibliothek. Der Rest der App läuft weiter.
-                try { r.run(); } catch (Exception | LinkageError e) { Trace.add("AirPlay", e); ready(false); }
+                try { r.run(); } catch (Exception | LinkageError e) { Trace.add("AirPlay", e); problem(e instanceof LinkageError ? null : e instanceof IllegalStateException ? e.getMessage() : "Startet nicht"); }
             }
         });
     }
 
-    private void ready(final boolean ok) {
-        ui.post(new Runnable() { @Override public void run() { listener.onReady(ok); } });
+    private void ready(final String problem) {
+        ui.post(new Runnable() { @Override public void run() { listener.onReady(problem); } });
+    }
+
+    /** Meldet das Problem und versucht es später noch einmal. Ohne Text passt der Prozessor nicht, dann hilft das nicht. */
+    private void problem(final String text) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                if (!wanted) return;
+                listener.onReady(text == null ? "Auf diesem Fernseher nicht verfügbar" : text);
+                if (text == null) return;
+                ui.removeCallbacks(retry);
+                ui.postDelayed(retry, RETRY_MS[Math.min(failures++, RETRY_MS.length - 1)]);
+            }
+        });
     }
 
     private void open() {
@@ -108,12 +158,17 @@ public class AirPlay {
         String attempts = "attempts" + version();
         int before = prefs.getInt(attempts, 0);
         if (before >= 2) {
-            ready(false);
+            Trace.add("AirPlay ist aus: beim Start zweimal abgestürzt");
+            ready("Startet nicht. OK versucht es neu.");
             return;
         }
         prefs.edit().putInt(attempts, before + 1).commit();
-        begin();
-        prefs.edit().remove(attempts).commit();
+        try {
+            begin();
+        } finally {
+            // Eine Fehlermeldung ist kein Absturz
+            prefs.edit().remove(attempts).commit();
+        }
     }
 
     private int version() {
@@ -129,8 +184,8 @@ public class AirPlay {
         AudioManager am = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
         n.nativeSetDefaultStreamValues(number(am.getProperty(AudioManager.PROPERTY_OUTPUT_SAMPLE_RATE)),
                 number(am.getProperty(AudioManager.PROPERTY_OUTPUT_FRAMES_PER_BUFFER)));
-        long h = n.nativeInit(this, address(), NAME, new File(context.getFilesDir(), "airplay.pem").getPath(), true, false);
-        if (h == 0) throw new IllegalStateException("AirPlay lässt sich nicht starten");
+        long h = n.nativeInit(this, address(), name(), new File(context.getFilesDir(), "airplay.pem").getPath(), true, false);
+        if (h == 0) throw new IllegalStateException("Startet nicht");
         n.nativeServerAudioConfigure(h, 0, 95, 0, true, false, true, false, false);
         uhd = panel4k && prefs.getBoolean("uhd", true) && Video.supports(Video.decoder(Video.HEVC, false), Video.HEVC, 3840, 2160, 30);
         Trace.add(uhd ? "Angeboten: 4K in H.265" : "Angeboten: Full HD in H.264");
@@ -141,11 +196,13 @@ public class AirPlay {
         n.nativeSetPlist(h, "maxFPS", uhd ? 30 : 60);
         n.nativeSetPlist(h, "overscanned", 0);
         n.nativeSetDisplaySize(h, uhd ? 3840 : 1920, uhd ? 2160 : 1080, uhd ? 30 : 60);
-        int port = n.nativeStart(h, PORT);
+        int port = -1;
+        for (int i = 0; port < 0 && i < PORTS; i++) port = n.nativeStart(h, PORT + i);
         if (port < 0) {
             n.nativeDestroy(h);
-            throw new IllegalStateException("Port " + PORT + " ist belegt");
+            throw new IllegalStateException("Anschluss belegt");
         }
+        Trace.add("Anschluss " + port);
         handle = h;
         WifiManager wifi = (WifiManager) context.getSystemService(Context.WIFI_SERVICE);
         multicast = wifi.createMulticastLock("fototv");
@@ -153,7 +210,12 @@ public class AirPlay {
         multicast.acquire();
         register(n.nativeGetRaopServiceName(h), "_raop._tcp", port, n.nativeGetRaopTxtRecords(h));
         register(n.nativeGetServerName(h), "_airplay._tcp", port, n.nativeGetAirplayTxtRecords(h));
-        ready(true);
+        ui.post(new Runnable() {
+            @Override public void run() {
+                ui.removeCallbacks(retry);
+                listener.onReady(null);
+            }
+        });
     }
 
     private void close() {
@@ -183,10 +245,13 @@ public class AirPlay {
         NsdManager.RegistrationListener l = new NsdManager.RegistrationListener() {
             @Override public void onRegistrationFailed(NsdServiceInfo s, int code) {
                 Trace.add("Anmeldung im Netz gescheitert: " + code);
-                ready(false);
+                problem("Anmeldung im WLAN gescheitert");
             }
             @Override public void onUnregistrationFailed(NsdServiceInfo s, int code) { }
-            @Override public void onServiceRegistered(NsdServiceInfo s) { Trace.add("Im Netz als " + s.getServiceName()); }
+            @Override public void onServiceRegistered(NsdServiceInfo s) {
+                Trace.add("Im Netz als " + s.getServiceName());
+                ui.post(new Runnable() { @Override public void run() { failures = 0; } });
+            }
             @Override public void onServiceUnregistered(NsdServiceInfo s) { }
         };
         ((NsdManager) context.getSystemService(Context.NSD_SERVICE)).registerService(i, NsdManager.PROTOCOL_DNS_SD, l);

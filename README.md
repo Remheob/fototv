@@ -4,7 +4,7 @@ Android-TV-App (ab Android 9). Sie zeigt Fotos vom Handy, vom USB-Stick oder dir
 
 **Installieren:** Am Fernseher in der App „Downloader" eingeben: `github.com/Remheob/fototv/raw/main/tv.apk`
 
-**iPhone ohne Hochladen:** FotoTV öffnen. Am iPhone im Kontrollzentrum „Bildschirmsynchronisierung" antippen und FotoTV wählen. Beenden mit der Zurück-Taste am Fernseher oder am iPhone.
+**iPhone ohne Hochladen:** FotoTV öffnen. Am iPhone im Kontrollzentrum „Bildschirmsynchronisierung" antippen und FotoTV wählen. Den Namen in dieser Liste ändert die Handy-Seite. Beenden mit der Zurück-Taste am Fernseher oder am iPhone.
 
 **Fotos hochladen:** FotoTV öffnen, QR-Code mit dem Handy scannen, Fotos auswählen.
 

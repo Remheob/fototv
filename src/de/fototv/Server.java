@@ -27,6 +27,9 @@ final class Server {
         /** file ist der Dateiname eines Fotos im Album oder null. */
         void onCommand(String command, String album, String file);
         String nowShowing();
+        /** Name in der Liste am iPhone. */
+        String tvName();
+        void onName(String name);
     }
 
     static final int PORT = 8080;
@@ -196,6 +199,9 @@ final class Server {
             }
             listener.onCommand("deleted", album, file);
             reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
+        } else if (path.equals("/name")) {
+            listener.onName(q.get("name"));
+            reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
         } else if (path.equals("/tv")) {
             listener.onCommand(String.valueOf(q.get("do")), album, q.get("file"));
             reply(out, 200, "text/plain", "ok".getBytes("UTF-8"));
@@ -242,7 +248,7 @@ final class Server {
     private String status() {
         StringBuilder b = new StringBuilder("{\"free\":").append(store.free()).append(",\"showing\":");
         String now = listener.nowShowing();
-        b.append(now == null ? "null" : json(now)).append(",\"albums\":[");
+        b.append(now == null ? "null" : json(now)).append(",\"tv\":").append(json(listener.tvName())).append(",\"albums\":[");
         List<File> albums = store.albums();
         for (int i = 0; i < albums.size(); i++) {
             String name = albums.get(i).getName();

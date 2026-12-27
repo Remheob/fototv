@@ -26,9 +26,10 @@ final class Help extends LinearLayout {
         "1.  iPhone und Fernseher ins selbe WLAN bringen.\n\n"
             + "2.  Am iPhone das Kontrollzentrum öffnen: von der rechten oberen Ecke nach unten wischen. "
             + "Bei iPhones mit Home-Taste vom unteren Rand nach oben.\n\n"
-            + "3.  „Bildschirmsynchronisierung“ antippen und " + AirPlay.NAME + " wählen.\n\n"
+            + "3.  „Bildschirmsynchronisierung“ antippen und {TV} wählen.\n\n"
             + "4.  Ein Foto öffnen und das iPhone quer halten. Dann füllt das Bild den Fernseher am besten.\n\n"
-            + "Beenden: Zurück-Taste auf der Fernbedienung.",
+            + "Beenden: Zurück-Taste auf der Fernbedienung.\n\n"
+            + "Den Namen in der Liste änderst du auf der Handy-Seite hinter dem QR-Code.",
         "1.  Den QR-Code mit der Kamera des Handys scannen.\n\n"
             + "2.  Auf der Seite Fotos auswählen und senden.\n\n"
             + "3.  Die Diashow startet von selbst. Das Album findest du danach unter „Deine Fotos“.\n\n"
@@ -44,7 +45,7 @@ final class Help extends LinearLayout {
             + "Hoch:  Einstellungen\n\n"
             + "Runter:  Foto löschen, nur in Alben auf dem Fernseher\n\n"
             + "Zurück:  Diashow beenden",
-        "FotoTV fehlt in der Liste am iPhone: Beide Geräte müssen im selben WLAN sein, FotoTV muss geöffnet sein. "
+        "Der Fernseher fehlt in der Liste am iPhone: Beide Geräte müssen im selben WLAN sein, FotoTV muss geöffnet sein. "
             + "Ein Gast-WLAN trennt Geräte oft voneinander.\n\n"
             + "Verbunden, aber kein Bild: Verbindung am iPhone trennen und neu wählen. "
             + "Die Taste „hoch“ zeigt dabei, was gerade passiert.\n\n"
@@ -58,6 +59,8 @@ final class Help extends LinearLayout {
     int topic;
     /** Steht unter dem ersten Thema. */
     String version = "";
+    /** Name dieses Fernsehers in der Liste am iPhone. */
+    String tv = "";
 
     Help(Context c, final Runnable close) {
         super(c);
@@ -113,7 +116,7 @@ final class Help extends LinearLayout {
         topic = n;
         for (int i = 0; i < topics.length; i++) topics[i].setSelected(i == n);
         title.setText(TITLES[n]);
-        text.setText(bold(n == ABOUT ? TEXTS[n] + "\n\n" + version : TEXTS[n]));
+        text.setText(bold((n == ABOUT ? TEXTS[n] + "\n\n" + version : TEXTS[n]).replace("{TV}", tv)));
         qr.setImageBitmap(code);
         qr.setVisibility(n == SEND && code != null ? VISIBLE : GONE);
     }

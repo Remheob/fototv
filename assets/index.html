@@ -54,6 +54,10 @@ small{color:var(--mut);font-size:15px}
 <h2>Auf dem Fernseher</h2>
 <section><b id="free"></b><div class="space" id="space"><div></div></div><small id="fit"></small></section>
 <section style="margin-top:12px"><div id="list"></div></section>
+<h2>Name des Fernsehers</h2>
+<section><label class="f" for="tv">So heißt er am iPhone bei „Bildschirmsynchronisierung“</label>
+<input type="text" id="tv" maxlength="40" autocomplete="off">
+<button id="tvsave" style="margin-top:10px">Speichern</button> <small id="tvmsg" role="status"></small></section>
 </main><script>
 const $=id=>document.getElementById(id);let busy=false,rest=[],restAlbum="",state=null,open="",picked=null;
 $("album").value=localStorage.album||"";
@@ -111,9 +115,16 @@ const sure=(x,f)=>{const b=btn(x,()=>{
   else{const old=b.textContent;b.dataset.sure=1;b.textContent="Wirklich löschen?";setTimeout(()=>{if(b.dataset.sure){delete b.dataset.sure;b.textContent=old}},4000)}
 },"del");return b};
 const thumb=(a,f)=>{const i=el("img");i.loading="lazy";i.alt="";i.src=`/thumb?album=${q(a)}&file=${q(f)}`;return i};
+$("tvsave").onclick=async()=>{
+  try{const n=$("tv").value.trim();if(!(await fetch("/name?name="+q(n),{method:"POST"})).ok)throw 0;
+    await new Promise(r=>setTimeout(r,500));const s=await(await fetch("/status")).json();$("tv").value=s.tv;
+    $("tvmsg").textContent=`Heißt jetzt „${s.tv}“.`}
+  catch(e){$("tvmsg").textContent="Der Fernseher antwortet nicht."}};
 let drawn="";
 async function load(){
   let s;try{s=await(await fetch("/status")).json()}catch(e){return}
+  // Ein Link mit ?name=… schlägt einen Namen vor
+  if(!state)$("tv").value=new URLSearchParams(location.search).get("name")||s.tv;
   state=s;
   $("remote").hidden=!s.showing;
   const used=s.albums.reduce((n,a)=>n+a.size,0),count=s.albums.reduce((n,a)=>n+a.count,0);

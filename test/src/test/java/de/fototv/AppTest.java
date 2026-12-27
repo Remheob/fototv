@@ -227,7 +227,7 @@ public class AppTest {
     }
 
     @Test public void bildschirmVomIphone() throws Exception {
-        a.onReady(true);
+        a.onReady(null);
         shadowOf(Looper.getMainLooper()).idle();
         shot("tv-airplay-start.png");
         for (int i = 0; i < 6; i++) { a.onHelp(i); shadowOf(Looper.getMainLooper()).idle(); shot("hilfe" + i + ".png"); }
@@ -334,6 +334,17 @@ public class AppTest {
         until(() -> a.browser.dir == null);
         assertTrue(a.home.isShown());
         assertTrue(a.store.albums().isEmpty());
+    }
+
+    @Test public void name() throws Exception {
+        assertTrue(get("/status").contains("\"tv\":\"FotoTV\""));
+        assertEquals(200, post("/name?name=" + URLEncoder.encode("TV Küche", "UTF-8"), new byte[0]));
+        until(() -> a.airplay.name().equals("TV Küche"));
+        assertTrue(get("/status").contains("\"tv\":\"TV Küche\""));
+        a.airplay.rename("üüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüüü");
+        assertEquals(24, a.airplay.name().length());
+        a.airplay.rename(" ");
+        assertEquals("FotoTV", a.airplay.name());
     }
 
     @Test public void version() {

@@ -85,7 +85,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
     private Bitmap nextBitmap;
 
     // Bildschirm vom iPhone
-    AirPlay airplay;
+    volatile AirPlay airplay;
     private FrameLayout front;
     private SurfaceView mirror;
     boolean mirroring;
@@ -125,13 +125,17 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         browser.setVisibility(View.GONE);
         help.setVisibility(View.GONE);
         panel.setVisibility(View.GONE);
-        try {
-            server = new Server(store, asset("index.html"), port(), this);
-        } catch (IOException e) {
-            Trace.add("Port " + port(), e); // steht dann auf der Startseite
+        // Eine andere App kann den Anschluss belegen, dann den nächsten nehmen
+        for (int i = 0; server == null && i < 10; i++) {
+            try {
+                server = new Server(store, asset("index.html"), port() + i, this);
+            } catch (IOException e) {
+                Trace.add("Port " + (port() + i), e); // klappt keiner, steht es auf der Startseite
+            }
         }
         refresh.run();
         airplay = airplay();
+        named();
         update = new Update(this, new Update.Listener() {
             @Override public void onUpdate(String text) { home.update(text); }
         });
@@ -263,6 +267,7 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
 
     @Override
     public void onHelp(int topic) {
+        if (topic == Help.LIVE) airplay.again();
         helpReturn = getCurrentFocus();
         String url = url();
         help.open(topic, url == null ? null : qr(url));
@@ -343,9 +348,26 @@ public class MainActivity extends Activity implements Server.Listener, Browser.L
         }
     };
 
+    private void named() {
+        home.name(airplay.name());
+        help.tv = airplay.name();
+    }
+
+    @Override public String tvName() { return airplay == null ? "" : airplay.name(); }
+
     @Override
-    public void onReady(boolean ok) {
-        home.live(ok);
+    public void onName(final String name) {
+        ui.post(new Runnable() {
+            @Override public void run() {
+                airplay.rename(name);
+                named();
+            }
+        });
+    }
+
+    @Override
+    public void onReady(String problem) {
+        home.live(problem);
     }
 
     @Override
